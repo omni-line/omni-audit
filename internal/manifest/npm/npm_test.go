@@ -76,6 +76,20 @@ func TestParseSkipsNonRegistrySpecsAndResolvesAliases(t *testing.T) {
 	}
 }
 
+func TestParseCatalogReferences(t *testing.T) {
+	data := []byte(`{"dependencies":{"chalk":"catalog:","react":"catalog:frontend"}}`)
+	deps, err := npm.Parse(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := index(deps)
+	for _, name := range []string{"chalk", "react"} {
+		if d, ok := got[name]; !ok || d.Version != "" {
+			t.Errorf("%s = %+v, want dependency with unknown catalog version", name, d)
+		}
+	}
+}
+
 func TestParseRejectsInvalidJSON(t *testing.T) {
 	if _, err := npm.Parse([]byte(`{"dependencies": [`)); err == nil {
 		t.Fatal("expected error")
