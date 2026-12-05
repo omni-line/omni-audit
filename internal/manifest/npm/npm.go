@@ -66,6 +66,12 @@ func Parse(data []byte) ([]manifest.Dependency, error) {
 func resolve(key, spec string) (name, version string, ok bool) {
 	spec = strings.TrimSpace(spec)
 	lower := strings.ToLower(spec)
+	// pnpm catalog references are resolved from pnpm-workspace.yaml, which is
+	// not available to this package.json-only parser. Keep the dependency name
+	// for registry checks, but do not report the catalog token as its version.
+	if lower == "catalog:" || strings.HasPrefix(lower, "catalog:") {
+		return key, "", true
+	}
 	if strings.HasPrefix(lower, "npm:") {
 		target := spec[len("npm:"):]
 		if at := strings.LastIndex(target, "@"); at > 0 {
