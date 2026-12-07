@@ -1,45 +1,52 @@
+version: "2"
 linters:
   enable:
     - bodyclose
-    - errcheck
     - errorlint
     - gocritic
     - gosec
-    - govet
-    - ineffassign
     - misspell
     - noctx
     - nolintlint
     - revive
-    - staticcheck
     - unconvert
     - unparam
-    - unused
-
-linters-settings:
-  gosec:
-    excludes:
-      - G104 # duplicate of errcheck
-  nolintlint:
-    require-explanation: true
-    require-specific: true
-  revive:
+  settings:
+    gosec:
+      excludes:
+        - G104
+    nolintlint:
+      require-explanation: true
+      require-specific: true
+    revive:
+      rules:
+        - name: exported
+          disabled: true
+        - name: package-comments
+          disabled: true
+  exclusions:
+    generated: lax
+    presets:
+      - comments
+      - common-false-positives
+      - legacy
+      - std-error-handling
     rules:
-      - name: exported
-        disabled: true # internal packages; doc comments are encouraged, not enforced
-      - name: package-comments
-        disabled: true
-
-issues:
-  exclude-rules:
-    - path: _test\.go
-      linters:
-        - gosec
-        - unparam
-    # Corpus refresh writes committed public snapshots; 0644 is intentional.
-    - path: scripts/
-      linters:
-        - gosec
-
-run:
-  timeout: 5m
+      - linters:
+          - gosec
+          - unparam
+        path: _test\.go
+      - linters:
+          - gosec
+        path: scripts/
+    paths:
+      - third_party$
+      - builtin$
+      - examples$
+formatters:
+  exclusions:
+    generated: lax
+    paths:
+      - third_party$
+      - builtin$
+      - examples$

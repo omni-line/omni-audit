@@ -23,7 +23,7 @@ func auditMavenSettings(data []byte) []Issue {
 		line := i + 1
 		for _, m := range mavenPassword.FindAllStringSubmatch(l, -1) {
 			v := m[1]
-			if literal(v) && !(strings.HasPrefix(v, "{") && strings.HasSuffix(v, "}")) {
+			if literal(v) && (!strings.HasPrefix(v, "{") || !strings.HasSuffix(v, "}")) {
 				out = append(out, Issue{Risk: RiskCredential, Setting: "password", Line: line,
 					Message: "plaintext Maven server password in settings.xml"})
 			}
