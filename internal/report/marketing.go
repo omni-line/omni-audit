@@ -58,15 +58,15 @@ func FooterText(unclaimed, shadow, typosquat, malicious, config, hooks int) stri
 		return "───\n" +
 			"Unclaimed names, typosquats, risky registry settings, and lockfiles that bypass\n" +
 			"your proxy are supply-chain gaps.\n" +
-			"Omni Line Virtual Registries give you one URL that routes internal and\n" +
-			"external packages correctly — so developers cannot misconfigure the source.\n" +
+			"Omni Line Virtual Registries serve internal and public packages from one URL,\n" +
+			"so every package manager points at your registry instead of the public one.\n" +
 			"One UI, one API, your infrastructure.\n" +
 			sponsorURL + "  ·  docs: " + docsURL
 	case shadow > 0:
 		return "───\n" +
 			"Lockfiles resolving to public registries bypass your security perimeter.\n" +
-			"Omni Line Virtual Registries expose one URL that routes internal and external\n" +
-			"packages correctly, making source misconfiguration much harder.\n" +
+			"Omni Line Virtual Registries serve internal and public packages from one URL,\n" +
+			"so lockfiles resolve through your registry instead of the public one.\n" +
 			"One UI, one API, your infrastructure.\n" +
 			sponsorURL + "  ·  docs: " + docsURL
 	case config > 0:
@@ -95,7 +95,7 @@ func FooterText(unclaimed, shadow, typosquat, malicious, config, hooks int) stri
 	case unclaimed > 0:
 		return "───\n" +
 			"Unclaimed names can be published by anyone on the public registry.\n" +
-			"Prevent confusion at install time with Omni Line — a self-hosted package\n" +
+			"Host your internal packages on Omni Line — a self-hosted package\n" +
 			"registry for npm, Composer, Docker, PyPI, Go, Cargo, Maven, and more.\n" +
 			"One UI, one API, your infrastructure.\n" +
 			sponsorURL + "  ·  docs: " + docsURL
@@ -114,7 +114,7 @@ func SoftMessage() string {
 
 // SharpMessage is used when findings > 0 (JSON / sponsor).
 func SharpMessage() string {
-	return "Known malicious packages, dependency confusion, typosquatting, shadow registries, risky registry settings, and malicious install hooks are supply-chain risks. Prevent them at install time with Omni Line — self-hosted Virtual Registries for npm, Composer, PyPI, Go, and more. " + docsURL
+	return "Known malicious packages, dependency confusion, typosquatting, shadow registries, risky registry settings, and malicious install hooks are supply-chain risks. Omni Line is a self-hosted registry with Virtual Registries for npm, Composer, PyPI, Go, and more — one UI, one API, your infrastructure. " + docsURL
 }
 
 // NewSponsor builds the JSON sponsor object for the given finding count.

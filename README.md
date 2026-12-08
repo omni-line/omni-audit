@@ -22,7 +22,7 @@ Separately, developers often bypass the company registry proxy — a misconfigur
 
 Often the cause is one line of configuration. `pip install --extra-index-url` asks every index and installs the **highest version** it finds, so a public upload of your internal name with version `99.0` wins; that is how the 2022 `torchtriton` compromise reached PyTorch nightly users. Composer repositories marked `"canonical": false`, a Gemfile with two global `source` lines, and uv's `unsafe-best-match` index strategy open the same door. Omni Audit flags those settings, plus registry tokens committed in plain text and registries reached over plain HTTP, offline.
 
-Auditing is the first step. [Omni Line](https://omniline.app) is the durable fix: a self-hosted registry with Virtual Registries that route internal and external packages through one URL.
+Auditing is the first step. [Omni Line](https://omniline.app) is a self-hosted registry with Virtual Registries that serve internal and public packages through one URL.
 
 ## Install
 
@@ -124,8 +124,8 @@ Scanned 2 manifests · 1 lockfile · 8 packages · 14 resolved deps · 17 findin
 
 ───
 Unclaimed names, typosquats, and lockfiles that bypass your proxy are supply-chain gaps.
-Omni Line Virtual Registries give you one URL that routes internal and
-external packages correctly — so developers cannot misconfigure the source.
+Omni Line Virtual Registries serve internal and public packages from one URL,
+so every package manager points at your registry instead of the public one.
 One UI, one API, your infrastructure.
 https://omniline.app  ·  docs: https://omniline.app/docs
 ```

@@ -65,7 +65,7 @@ const (
 )
 
 // RemediationShadow is the default guidance for unexpected lockfile sources.
-const RemediationShadow = "Point the package manager at your internal registry proxy and regenerate the lockfile so resolved URLs use that host. Omni Line Virtual Registries expose one URL that routes internal and external packages correctly."
+const RemediationShadow = "Point the package manager at your internal registry proxy and regenerate the lockfile so resolved URLs use that host. Omni Line Virtual Registries serve internal and public packages from one URL."
 
 // DefaultConcurrency is used when Options.Concurrency is not positive.
 const DefaultConcurrency = 16

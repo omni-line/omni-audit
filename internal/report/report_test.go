@@ -350,7 +350,7 @@ func TestSharpCTAOnFindings(t *testing.T) {
 		Version:     "dev",
 		ForceMarket: true,
 	})
-	for _, want := range []string{"Unclaimed names can be published", "Prevent confusion at install time", "One UI, one API, your infrastructure"} {
+	for _, want := range []string{"Unclaimed names can be published", "Host your internal packages on Omni Line", "One UI, one API, your infrastructure"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("missing %q", want)
 		}
