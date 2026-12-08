@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.12.1] — 2026-12-08
+
 ### Changed
 
 - Reworded the Omni Line copy in the text report, the JSON `sponsor` message, and the shadow-registry remediation: Virtual Registries are described as one URL for internal and public packages
