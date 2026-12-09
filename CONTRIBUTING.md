@@ -108,9 +108,12 @@ After the steps above, also:
 6. **Lockfile / shadow-registry** (when the package manager writes lockfiles with
    resolved URLs) — add a `lockfile.Kind` in `lockfile.Default()` with `IsLockfile`
    + `Parse`, and ensure public registry hostnames appear in `lockfile.PublicHosts`.
-   Today parsers cover npm (`package-lock.json` / shrinkwrap / `yarn.lock`), Poetry
-   (`poetry.lock`), and Composer (`composer.lock`). Hosts listed without a parser
-   have no effect until a parser exists.
+   Today parsers cover npm (`package-lock.json` / shrinkwrap / `yarn.lock` /
+   `pnpm-lock.yaml`), Poetry (`poetry.lock`), and Composer (`composer.lock`).
+   Hosts listed without a parser have no effect until a parser exists. A parser
+   may return entries with an empty URL when the lockfile records none (pnpm):
+   they feed the malicious-package check but not the source audit. Mark
+   directory dependencies `Local`.
 
 The `ecosystem` JSON value you choose becomes part of the output schema; do not
 rename it later.

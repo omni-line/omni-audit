@@ -147,10 +147,10 @@ https://omniline.app  ·  docs: https://omniline.app/docs
 4. For npm scopes and Packagist vendors, also checks whether the **namespace** itself is claimed, and assigns severity (`critical` / `high` / `low`)
 5. Reports names that return **404** as `reason=unclaimed`; checks that fail are warnings, never treated as clean
 6. Compares each declared name to an embedded popular-package corpus (and to namespace peers) and reports 1–2-edit near-misses as `reason=typosquat` — offline, no network
-7. Walks supported lockfiles (`package-lock.json`, `npm-shrinkwrap.json`, `yarn.lock`, `poetry.lock`, `composer.lock`), extracts resolution URLs, and flags known public registry hosts (or any host outside `--expected-host`) as `reason=shadow_registry` — offline, no network
+7. Walks supported lockfiles (`package-lock.json`, `npm-shrinkwrap.json`, `yarn.lock`, `pnpm-lock.yaml`, `poetry.lock`, `composer.lock`), extracts resolution URLs, and flags known public registry hosts (or any host outside `--expected-host`) as `reason=shadow_registry` — offline, no network. pnpm records a URL only for tarball and git dependencies, or for every package when `lockfileIncludeTarballUrl` is set; its other entries still give exact versions to the malicious-package check
 8. Audits package-manager configuration files and reports risky settings as `reason=registry_config`, with the risk in `kind` (offline, no network; table below)
 9. Checks every lockfile resolution and every declared dependency against an embedded snapshot of [OpenSSF malicious-packages](https://github.com/ossf/malicious-packages) (`MAL-` advisories, via [mal-check](https://github.com/omni-line/mal-check)'s `pkg/maldb`) and reports matches as `reason=malicious`: `critical` when the locked version (or every version) is malware, `high` when only some versions are and the declaration is not pinned. Lockfile versions win over manifest ranges; clean versions of once-hijacked packages are not reported — offline, no network
-10. Audits install-time code already in the tree and reports it as `reason=install_hook` (offline, no network; nothing is executed). Project files are always scanned: npm lifecycle scripts (`preinstall`, `install`, `postinstall`, `prepare`, `prepublish`) and the one local file they invoke, plus `setup.py`, `*.pth`, and `binding.gyp`. A hit requires a payload pattern, not merely the presence of a script. `--installed` also walks `node_modules` and virtualenvs (`.venv`, `venv`, `site-packages`), which the default walk skips, and compares each installed npm package to the nearest `package-lock.json`, `npm-shrinkwrap.json`, or `yarn.lock`. Disable with `--no-install-hook`
+10. Audits install-time code already in the tree and reports it as `reason=install_hook` (offline, no network; nothing is executed). Project files are always scanned: npm lifecycle scripts (`preinstall`, `install`, `postinstall`, `prepare`, `prepublish`) and the one local file they invoke, plus `setup.py`, `*.pth`, and `binding.gyp`. A hit requires a payload pattern, not merely the presence of a script. `--installed` also walks `node_modules` and virtualenvs (`.venv`, `venv`, `site-packages`), which the default walk skips, and compares each installed npm package to the nearest `package-lock.json`, `npm-shrinkwrap.json`, `yarn.lock`, or `pnpm-lock.yaml`. Disable with `--no-install-hook`
 
 #### Install-hook patterns
 
@@ -372,7 +372,7 @@ Run from the repository root so SARIF paths are repository-relative.
 - Optional Omni Line registry URL to verify private existence
 - Poetry/`Pipfile` table-style dependency maps (requirements + PEP 621 covered today)
 - Gradle manifests, `conanfile.py`, and non-Hub OCI registries (GHCR, Quay, ECR)
-- Malicious-package checks for `pnpm-lock.yaml`, `Gemfile.lock`, `Cargo.lock`, and NuGet lockfiles (use [mal-check](https://github.com/omni-line/mal-check) for those today)
+- Malicious-package checks for `Gemfile.lock`, `Cargo.lock`, and NuGet lockfiles (use [mal-check](https://github.com/omni-line/mal-check) for those today)
 
 ## Contributing
 

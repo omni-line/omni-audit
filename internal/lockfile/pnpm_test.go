@@ -1,0 +1,270 @@
+package lockfile_test
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/omni-line/omni-audit/internal/lockfile"
+)
+
+func pnpmByName(t *testing.T, data string) map[string]lockfile.Resolved {
+	t.Helper()
+	deps, err := lockfile.ParsePNPM([]byte(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := map[string]lockfile.Resolved{}
+	for _, d := range deps {
+		if _, dup := out[d.Name]; dup {
+			t.Fatalf("duplicate entry for %s: %+v", d.Name, deps)
+		}
+		out[d.Name] = d
+	}
+	return out
+}
+
+// lineOf returns the 1-based line of the first line in data containing sub.
+func lineOf(t *testing.T, data, sub string) int {
+	t.Helper()
+	for i, l := range strings.Split(data, "\n") {
+		if strings.Contains(l, sub) {
+			return i + 1
+		}
+	}
+	t.Fatalf("%q not in fixture", sub)
+	return 0
+}
+
+func wantResolved(t *testing.T, got map[string]lockfile.Resolved, name, version, url string, line int, local bool) {
+	t.Helper()
+	d, ok := got[name]
+	if !ok {
+		t.Errorf("missing %s in %+v", name, got)
+		return
+	}
+	if d.Version != version || d.URL != url || d.Line != line || d.Local != local {
+		t.Errorf("%s = %+v, want version=%q url=%q line=%d local=%v", name, d, version, url, line, local)
+	}
+}
+
+// Trimmed from a lockfile written by pnpm 11 (lockfileVersion 9.0).
+const pnpmV9 = `lockfileVersion: '9.0'
+
+settings:
+  autoInstallPeers: true
+  excludeLinksFromLockfile: false
+
+catalogs:
+  default:
+    chalk:
+      specifier: ^5.4.1
+      version: 5.6.2
+
+importers:
+
+  .:
+    dependencies:
+      chalk:
+        specifier: 'catalog:'
+        version: 5.6.2
+
+packages:
+
+  '@babel/code-frame@7.24.7':
+    resolution: {integrity: sha512-BcYH, tarball: https://registry.npmjs.org/@babel/code-frame/-/code-frame-7.24.7.tgz}
+    engines: {node: '>=6.9.0'}
+
+  chalk@5.6.2:
+    resolution: {integrity: sha512-7NzB}
+    engines: {node: ^12.17.0 || ^14.13 || >=16.0.0}
+
+  is-odd@git+ssh://git@github.com/jonschlinkert/is-odd.git#a80ee0d831a8ee69f1fad5b4673491847975eb26:
+    resolution: {commit: a80ee0d831a8ee69f1fad5b4673491847975eb26, repo: git@github.com:jonschlinkert/is-odd.git, type: git}
+    version: 3.0.1
+    engines: {node: '>=4'}
+
+  left-pad@https://codeload.github.com/stevemao/left-pad/tar.gz/refs/tags/v1.3.0:
+    resolution: {gitHosted: true, integrity: sha512-3ilC, tarball: https://codeload.github.com/stevemao/left-pad/tar.gz/refs/tags/v1.3.0}
+    version: 1.3.0
+
+  local-lib@file:local-lib:
+    resolution: {directory: local-lib, type: directory}
+
+  react-dom@18.3.1:
+    resolution: {integrity: sha512-5m4n}
+    peerDependencies:
+      react: ^18.3.1
+
+snapshots:
+
+  chalk@5.6.2: {}
+
+  react-dom@18.3.1(react@18.3.1):
+    dependencies:
+      react: 18.3.1
+`
+
+func TestParsePNPMv9(t *testing.T) {
+	got := pnpmByName(t, pnpmV9)
+	if len(got) != 6 {
+		t.Fatalf("got %d entries: %+v", len(got), got)
+	}
+	wantResolved(t, got, "@babel/code-frame", "7.24.7", "https://registry.npmjs.org/@babel/code-frame/-/code-frame-7.24.7.tgz", lineOf(t, pnpmV9, "tarball: https://registry.npmjs.org/@babel"), false)
+	// No URL without lockfileIncludeTarballUrl; the version is still exact.
+	wantResolved(t, got, "chalk", "5.6.2", "", lineOf(t, pnpmV9, "  chalk@5.6.2:"), false)
+	wantResolved(t, got, "is-odd", "3.0.1", "git@github.com:jonschlinkert/is-odd.git", lineOf(t, pnpmV9, "repo: git@github.com"), false)
+	wantResolved(t, got, "left-pad", "1.3.0", "https://codeload.github.com/stevemao/left-pad/tar.gz/refs/tags/v1.3.0", lineOf(t, pnpmV9, "tarball: https://codeload"), false)
+	wantResolved(t, got, "local-lib", "", "", lineOf(t, pnpmV9, "local-lib@file:"), true)
+	wantResolved(t, got, "react-dom", "18.3.1", "", lineOf(t, pnpmV9, "  react-dom@18.3.1:"), false)
+}
+
+// Trimmed from a lockfile written by pnpm 8 (lockfileVersion 6.0).
+const pnpmV6 = `lockfileVersion: '6.0'
+
+dependencies:
+  chalk:
+    specifier: ^5.4.1
+    version: 5.6.2
+
+packages:
+
+  /@babel/code-frame@7.24.7:
+    resolution: {integrity: sha512-BcYH, tarball: https://registry.npmjs.org/@babel/code-frame/-/code-frame-7.24.7.tgz}
+    dev: false
+
+  /react-dom@18.3.1(react@18.3.1):
+    resolution: {integrity: sha512-5m4n}
+    dev: false
+
+  /react-dom@18.3.1(react@18.2.0):
+    resolution: {integrity: sha512-5m4n}
+    dev: false
+
+  '@codeload.github.com/stevemao/left-pad/tar.gz/refs/tags/v1.3.0':
+    resolution: {tarball: https://codeload.github.com/stevemao/left-pad/tar.gz/refs/tags/v1.3.0}
+    name: left-pad
+    version: 1.3.0
+    dev: false
+
+  file:local-lib:
+    resolution: {directory: local-lib, type: directory}
+    name: local-lib
+    dev: false
+
+  git@github.com+jonschlinkert/is-odd/a80ee0d831a8ee69f1fad5b4673491847975eb26:
+    resolution: {commit: a80ee0d831a8ee69f1fad5b4673491847975eb26, repo: git@github.com:jonschlinkert/is-odd.git, type: git}
+    name: is-odd
+    version: 3.0.1
+    dev: false
+`
+
+func TestParsePNPMv6(t *testing.T) {
+	got := pnpmByName(t, pnpmV6)
+	if len(got) != 5 {
+		t.Fatalf("got %d entries: %+v", len(got), got)
+	}
+	wantResolved(t, got, "@babel/code-frame", "7.24.7", "https://registry.npmjs.org/@babel/code-frame/-/code-frame-7.24.7.tgz", lineOf(t, pnpmV6, "tarball: https://registry.npmjs.org/@babel"), false)
+	// Two peer variants of one version collapse into one entry.
+	wantResolved(t, got, "react-dom", "18.3.1", "", lineOf(t, pnpmV6, "/react-dom@18.3.1(react@18.3.1)"), false)
+	wantResolved(t, got, "left-pad", "1.3.0", "https://codeload.github.com/stevemao/left-pad/tar.gz/refs/tags/v1.3.0", lineOf(t, pnpmV6, "tarball: https://codeload"), false)
+	wantResolved(t, got, "local-lib", "", "", lineOf(t, pnpmV6, "  file:local-lib:"), true)
+	wantResolved(t, got, "is-odd", "3.0.1", "git@github.com:jonschlinkert/is-odd.git", lineOf(t, pnpmV6, "repo: git@github.com"), false)
+}
+
+// Trimmed from a lockfile written by pnpm 7 (lockfileVersion 5.4).
+const pnpmV5 = `lockfileVersion: 5.4
+
+specifiers:
+  chalk: ^5.4.1
+
+packages:
+
+  /@babel/code-frame/7.24.7:
+    resolution: {integrity: sha512-BcYH, tarball: https://registry.npmjs.org/@babel/code-frame/-/code-frame-7.24.7.tgz}
+    dev: false
+
+  /react-dom/18.3.1_react@18.3.1:
+    resolution: {integrity: sha512-5m4n}
+    dev: false
+
+  file:local-lib:
+    resolution: {directory: local-lib, type: directory}
+    name: local-lib
+    version: 0.1.0
+    dev: false
+
+  github.com/jonschlinkert/is-odd/a80ee0d831a8ee69f1fad5b4673491847975eb26:
+    resolution: {commit: a80ee0d831a8ee69f1fad5b4673491847975eb26, repo: git+ssh://git@github.com/jonschlinkert/is-odd.git, type: git}
+    name: is-odd
+    version: 3.0.1
+    dev: false
+`
+
+func TestParsePNPMv5(t *testing.T) {
+	got := pnpmByName(t, pnpmV5)
+	if len(got) != 4 {
+		t.Fatalf("got %d entries: %+v", len(got), got)
+	}
+	wantResolved(t, got, "@babel/code-frame", "7.24.7", "https://registry.npmjs.org/@babel/code-frame/-/code-frame-7.24.7.tgz", lineOf(t, pnpmV5, "tarball: https://registry.npmjs.org/@babel"), false)
+	wantResolved(t, got, "react-dom", "18.3.1", "", lineOf(t, pnpmV5, "/react-dom/18.3.1_react"), false)
+	wantResolved(t, got, "local-lib", "0.1.0", "", lineOf(t, pnpmV5, "  file:local-lib:"), true)
+	wantResolved(t, got, "is-odd", "3.0.1", "git+ssh://git@github.com/jonschlinkert/is-odd.git", lineOf(t, pnpmV5, "repo: git+ssh"), false)
+}
+
+// A block-style resolution, and a second YAML document whose packages
+// section is read too.
+const pnpmDocs = `---
+lockfileVersion: '9.0'
+
+packages:
+
+  "@acme/sdk@1.0.0":
+    resolution:
+      integrity: sha512-abc
+      tarball: 'https://npm.acme.internal/@acme/sdk/-/sdk-1.0.0.tgz'
+
+---
+lockfileVersion: '9.0'
+
+importers:
+  .:
+    dependencies:
+      lodash:
+        specifier: 4.17.21
+        version: 4.17.21
+
+packages:
+
+  lodash@4.17.21:
+    resolution: {integrity: sha512-xyz}
+`
+
+func TestParsePNPMBlockResolutionAndDocuments(t *testing.T) {
+	got := pnpmByName(t, pnpmDocs)
+	wantResolved(t, got, "@acme/sdk", "1.0.0", "https://npm.acme.internal/@acme/sdk/-/sdk-1.0.0.tgz", lineOf(t, pnpmDocs, "tarball: 'https://npm.acme"), false)
+	wantResolved(t, got, "lodash", "4.17.21", "", lineOf(t, pnpmDocs, "  lodash@4.17.21:"), false)
+	if len(got) != 2 {
+		t.Fatalf("got %+v", got)
+	}
+}
+
+func TestParsePNPMIgnoresOtherSections(t *testing.T) {
+	got := pnpmByName(t, `lockfileVersion: '9.0'
+
+importers:
+  .:
+    dependencies:
+      chalk:
+        specifier: ^5.4.1
+        version: 5.6.2
+`)
+	if len(got) != 0 {
+		t.Fatalf("importers must not yield entries: %+v", got)
+	}
+}
+
+func TestClassifyPNPM(t *testing.T) {
+	if got := lockfile.Classify(lockfile.Default(), "apps/web/pnpm-lock.yaml"); got != "npm" {
+		t.Fatalf("Classify = %q, want npm", got)
+	}
+}

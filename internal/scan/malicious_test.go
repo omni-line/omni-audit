@@ -161,3 +161,60 @@ type unclaimed struct{}
 func (unclaimed) Exists(context.Context, string) (registry.Status, error) {
 	return registry.NotFound, nil
 }
+
+// A pnpm catalog reference has no version in package.json (#20). The exact
+// version in pnpm-lock.yaml is checked instead, and a file: dependency is the
+// project's own code.
+func TestRunMaliciousUsesPNPMLockfile(t *testing.T) {
+	for _, tc := range []struct {
+		version string
+		want    []string // "package version severity"
+	}{
+		{version: "2.0.2", want: nil},
+		{version: "2.0.1", want: []string{"hijacked 2.0.1 critical"}},
+	} {
+		t.Run(tc.version, func(t *testing.T) {
+			root := t.TempDir()
+			mustWrite(t, filepath.Join(root, "package.json"), `{"dependencies":{"hijacked":"catalog:","evil":"file:./evil"}}`)
+			mustWrite(t, filepath.Join(root, "pnpm-lock.yaml"), `lockfileVersion: '9.0'
+
+importers:
+
+  .:
+    dependencies:
+      evil:
+        specifier: file:./evil
+        version: file:evil
+      hijacked:
+        specifier: 'catalog:'
+        version: `+tc.version+`
+
+packages:
+
+  evil@file:evil:
+    resolution: {directory: evil, type: directory}
+
+  hijacked@`+tc.version+`:
+    resolution: {integrity: sha512-abc}
+`)
+			res, err := scan.Run(context.Background(), root, scan.Options{
+				Ecosystems:  []ecosystem.Ecosystem{ecosystem.NPM(claimed{})},
+				NoTyposquat: true,
+				Malicious:   testMalDB(t),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			for _, f := range res.Findings {
+				got = append(got, f.Package+" "+f.Version+" "+f.Severity)
+				if filepath.Base(f.Manifest) != "pnpm-lock.yaml" {
+					t.Errorf("finding not from the lockfile: %+v", f)
+				}
+			}
+			if len(got) != len(tc.want) || (len(got) == 1 && got[0] != tc.want[0]) {
+				t.Fatalf("findings = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}

@@ -8,16 +8,21 @@ import (
 	"strings"
 )
 
-// Resolved is a dependency with a concrete resolution URL from a lockfile.
+// Resolved is a locked dependency from a lockfile.
 type Resolved struct {
 	// Name is the package name as recorded in the lockfile.
 	Name string
 	// Version is the locked version, verbatim; may be empty.
 	Version string
-	// URL is the resolved download / registry URL.
+	// URL is the resolved download / registry URL. It is empty when the
+	// lockfile records no URL (pnpm, for packages from the configured
+	// registry); such entries are not audited for source policy.
 	URL string
 	// Line is the 1-based line of the resolution, or 0 when unknown.
 	Line int
+	// Local marks a directory (file:) dependency: the project's own code, not
+	// a registry package. It counts as locked for installed-tree drift only.
+	Local bool
 }
 
 // Kind describes a supported lockfile format.
@@ -48,6 +53,13 @@ func Default() []Kind {
 				return strings.EqualFold(path.Base(rel), "yarn.lock")
 			},
 			Parse: ParseYarn,
+		},
+		{
+			Ecosystem: "npm",
+			IsLockfile: func(rel string) bool {
+				return strings.EqualFold(path.Base(rel), "pnpm-lock.yaml")
+			},
+			Parse: ParsePNPM,
 		},
 		{
 			Ecosystem: "pypi",

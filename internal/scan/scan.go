@@ -141,7 +141,8 @@ type Stats struct {
 	InstalledPackages int `json:"installed_packages,omitempty"`
 	// Packages counts dependency declarations across all manifests.
 	Packages int `json:"packages"`
-	// ResolvedPackages counts lockfile resolutions inspected for source policy.
+	// ResolvedPackages counts lockfile resolutions with a URL, which are the
+	// ones inspected for source policy.
 	ResolvedPackages int `json:"resolved_packages"`
 	// UniquePackages is the number of distinct names checked on registries.
 	UniquePackages int `json:"unique_packages"`
@@ -539,11 +540,16 @@ func auditLockfiles(root string, opts Options, res *Result) ([]lockedDep, []lock
 			continue
 		}
 		for _, d := range deps {
-			res.Stats.ResolvedPackages++
+			if d.URL != "" {
+				res.Stats.ResolvedPackages++
+			}
 			// Index before the allowlist skip so a safe namespace still counts
 			// as locked. Drift uses --ignore only, not --safe-namespace.
 			if opts.Installed && m.Ecosystem == "npm" {
 				addLockedVersion(indexes, &lockOrder, filepath.Dir(m.Path), d.Name, d.Version)
+			}
+			if d.Local {
+				continue // the project's own code: drift only
 			}
 			if allowlisted(opts, d.Name, d.Name) {
 				res.Stats.Skipped++

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `pnpm-lock.yaml` (lockfileVersion 5.x, 6.x, and 9.x) is read as an npm lockfile. Locked versions feed the malicious-package check, so a declaration such as `"chalk": "catalog:"` is judged by the version pnpm installed instead of being reported as not pinned. Tarball and git URLs are audited for source (`shadow_registry`); pnpm records registry URLs only with `lockfileIncludeTarballUrl`, and entries without a URL do not count toward `stats.resolved_packages`. `--installed` compares `node_modules/.pnpm` packages with it. Directory (`file:`) dependencies count as locked and are not checked as registry packages
+
 ### Fixed
 
 - The GitHub Action no longer needs `unzip` on Windows runners. Newer `windows-latest` images ship without it, so the install step failed with `unzip: command not found`; the release zip is now extracted with Windows PowerShell
