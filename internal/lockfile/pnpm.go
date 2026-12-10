@@ -124,7 +124,11 @@ func ParsePNPM(data []byte) ([]Resolved, error) {
 		// line, so refuse one left open (a resolution is read in full).
 		v := pnpmLineValue(trimmed)
 		resolution := inPackages && inEntry && indent == 4 && pnpmIsResolution(trimmed)
-		if pnpmValueOpen(v) && !resolution {
+		open, err := pnpmValueOpen(v)
+		if err != nil {
+			return nil, pnpmErr(lineNo, err.Error())
+		}
+		if open && !resolution {
 			return nil, pnpmErr(lineNo, "value continues on another line")
 		}
 		if pnpmBlockScalar(v) {
@@ -311,7 +315,10 @@ func (e *pnpmEntry) setResolution(key, raw string, line int) error {
 // setFlow applies a resolution flow mapping that starts on line and may span
 // lines joined with "\n". open is true while its closing brace is not read.
 func (e *pnpmEntry) setFlow(text string, line int) (open bool, err error) {
-	pairs, closed := pnpmFlowMap(text)
+	pairs, closed, err := pnpmFlowMap(text)
+	if err != nil {
+		return false, pnpmErr(line, "resolution: "+err.Error())
+	}
 	if !closed {
 		return true, nil
 	}
@@ -344,15 +351,17 @@ func (e *pnpmEntry) resolved(major int) (Resolved, bool) {
 		return Resolved{}, false
 	}
 	r := Resolved{Name: name, Version: version, Line: e.keyLine}
+	// pnpm picks the fetcher by type, and with none it fetches the tarball,
+	// even next to a directory: an entry with a URL is never local.
 	switch {
-	case e.directory || e.resType == "directory":
-		r.Local = true
-	case e.tarball != "":
-		r.URL = e.tarball
-		r.Line = e.tarballAt
 	case e.resType == "git" && e.repo != "":
 		r.URL = e.repo
 		r.Line = e.resLine
+	case e.tarball != "":
+		r.URL = e.tarball
+		r.Line = e.tarballAt
+	case e.directory || e.resType == "directory":
+		r.Local = true
 	}
 	return r, true
 }
@@ -445,7 +454,7 @@ type pnpmPair struct {
 // https://…}", whose lines may be joined with "\n". closed is false when s
 // ends before the closing brace. Commas and braces in quoted scalars or nested
 // collections do not split pairs, and "# comments" are dropped.
-func pnpmFlowMap(s string) (pairs []pnpmPair, closed bool) {
+func pnpmFlowMap(s string) (pairs []pnpmPair, closed bool, err error) {
 	b := []byte(s)
 	depth, from := 0, 0
 	var quote byte
@@ -472,8 +481,16 @@ func pnpmFlowMap(s string) (pairs []pnpmPair, closed bool) {
 				b[i] = ' '
 				i++
 			}
+		case (c == '\'' || c == '"') && i > 0 && b[i-1] == ':':
+			// YAML reads a quote right after ':' as part of a plain scalar
+			// unless the key is quoted; pnpm never writes either.
+			return nil, false, errors.New("quoted value joined to its key")
 		case (c == '\'' || c == '"') && pnpmScalarStart(b, i):
 			quote = c
+		case c != '{' && c != '[' && pnpmScalarStart(b, i) && pnpmIndicator(string(b[i:])) != "":
+			// Anchors, tags, aliases, and explicit keys change where a value
+			// starts; pnpm writes none of them.
+			return nil, false, errors.New("unsupported " + pnpmIndicator(string(b[i:])) + " in a flow collection")
 		case c == '{' || c == '[':
 			depth++
 			if depth == 1 {
@@ -482,14 +499,14 @@ func pnpmFlowMap(s string) (pairs []pnpmPair, closed bool) {
 		case c == '}' || c == ']':
 			depth--
 			if depth == 0 {
-				return pnpmAddPair(pairs, b, from, i), true
+				return pnpmAddPair(pairs, b, from, i), true, nil
 			}
 		case c == ',' && depth == 1:
 			pairs = pnpmAddPair(pairs, b, from, i)
 			from = i + 1
 		}
 	}
-	return nil, false
+	return nil, false, nil
 }
 
 // pnpmScalarStart reports whether b[i] opens a scalar: only whitespace lies
@@ -502,12 +519,44 @@ func pnpmScalarStart(b []byte, i int) bool {
 	return j < 0 || strings.IndexByte("{[,:", b[j]) >= 0
 }
 
+// pnpmPairSep returns the index of the ':' that ends the key of a flow pair,
+// or -1 for a key with no value. After a quoted key it may follow at once;
+// after a plain one it is the first ':' followed by white space or the end,
+// as "directory:." is a key of its own to YAML.
+func pnpmPairSep(part string) int {
+	i := len(part) - len(strings.TrimLeft(part, " \t\n"))
+	if i < len(part) && (part[i] == '"' || part[i] == '\'') {
+		end := pnpmQuoteEnd(part[i:])
+		if end < 0 {
+			return -1
+		}
+		j := i + end
+		for j < len(part) && strings.IndexByte(" \t\n", part[j]) >= 0 {
+			j++
+		}
+		if j < len(part) && part[j] == ':' {
+			return j
+		}
+		return -1
+	}
+	for j := i; j < len(part); j++ {
+		if part[j] == ':' && (j+1 == len(part) || strings.IndexByte(" \t\n", part[j+1]) >= 0) {
+			return j
+		}
+	}
+	return -1
+}
+
 // pnpmAddPair appends the "key: value" in b[from:to], both as written.
 func pnpmAddPair(pairs []pnpmPair, b []byte, from, to int) []pnpmPair {
 	part := string(b[from:to])
-	k, v, ok := strings.Cut(part, ":")
+	sep := pnpmPairSep(part)
+	if sep < 0 {
+		return pairs
+	}
+	k, v := part[:sep], part[sep+1:]
 	key := pnpmTrim(k)
-	if !ok || key == "" {
+	if key == "" {
 		return pairs
 	}
 	return append(pairs, pnpmPair{
@@ -777,19 +826,19 @@ func pnpmSkipProperties(v string) string {
 
 // pnpmValueOpen reports whether a value starts a quoted scalar or flow
 // collection that does not close on its line.
-func pnpmValueOpen(v string) bool {
+func pnpmValueOpen(v string) (bool, error) {
 	v = pnpmSkipProperties(v)
 	if v == "" {
-		return false
+		return false, nil
 	}
 	switch v[0] {
 	case '\'', '"':
-		return pnpmQuoteEnd(v) < 0
+		return pnpmQuoteEnd(v) < 0, nil
 	case '{', '[':
-		_, closed := pnpmFlowMap(v)
-		return !closed
+		_, closed, err := pnpmFlowMap(v)
+		return !closed, err
 	}
-	return false
+	return false, nil
 }
 
 // pnpmBlockScalar reports whether a value starts a block scalar (| or >).

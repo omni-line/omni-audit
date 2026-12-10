@@ -373,6 +373,11 @@ func TestParsePNPMFailsClosed(t *testing.T) {
 		"next-line quoted value hides a field": v9("  foo@1.0.0:\n    resolution: {tarball: https://evil.example/foo.tgz}\n    deprecated:\n      \"notice:\n    resolution: {directory: .}\n      end\"\n"),
 		"next-line flow value hides a field":   v9("  foo@1.0.0:\n    resolution: {tarball: https://evil.example/foo.tgz}\n    engines:\n      {node: x,\n    resolution: {directory: .}}\n"),
 		"Unicode space before a URL":           v9("  foo@1.0.0:\n    resolution: {tarball: \u00a0https://evil.example/foo.tgz}\n"),
+		"anchor before a quoted flow value":    v9("  foo@1.0.0:\n    resolution: {note: &n \"safe, directory: ., x: safe\", tarball: https://registry.npmjs.org/foo.tgz}\n"),
+		"tag before a quoted flow value":       v9("  foo@1.0.0:\n    resolution: {note: !t \"safe, directory: ., x: safe\", tarball: https://registry.npmjs.org/foo.tgz}\n"),
+		"anchor in an ignored flow value":      v9("  foo@1.0.0:\n    resolution: {tarball: https://evil.example/foo.tgz}\n    engines: {node: &a \"x}\"\n    resolution: {directory: .}\n      y\"}\n"),
+		"quote joined to its flow key":         v9("  foo@1.0.0:\n    resolution: {note:\"x, tarball: https://evil.example/foo.tgz, y: z\"}\n"),
+		"explicit flow key":                    v9("  foo@1.0.0:\n    resolution: {? tarball : https://evil.example/foo.tgz}\n"),
 		"single-quoted value hides a field":    v9("  foo@1.0.0:\n    resolution: {tarball: https://evil.example/foo.tgz}\n    deprecated: 'notice\n    resolution: {directory: ., type: directory}\n    note: end'\n"),
 		"quoted value hides lockfileVersion":   v9("  foo@1.0.0:\n    resolution: {tarball: https://evil.example/foo.tgz}\n    deprecated: \"notice\nlockfileVersion: 5.4\n    end\"\n"),
 		"flow value hides a field":             v9("  foo@1.0.0:\n    resolution: {tarball: https://evil.example/foo.tgz}\n    engines: {node: x,\n    resolution: {directory: .}}\n"),
@@ -419,6 +424,27 @@ func TestParsePNPMLocalAndRegistrySameVersion(t *testing.T) {
 		if !gotLocal || !gotRegistry {
 			t.Errorf("%s: got %+v", name, deps)
 		}
+	}
+}
+
+// A plain flow key runs to the first ':' followed by white space, so
+// "directory:." is a key of its own, not a directory resolution.
+func TestParsePNPMFlowKeySeparator(t *testing.T) {
+	const data = "lockfileVersion: '9.0'\n\npackages:\n\n  foo@1.0.0:\n    resolution: {directory:., tarball: https://evil.example/foo.tgz}\n"
+	got := pnpmByName(t, data)
+	wantResolved(t, got, "foo", "1.0.0", "https://evil.example/foo.tgz", 6, false)
+}
+
+// With no type, pnpm fetches the tarball even next to a directory, so the
+// entry is not local and its URL is audited.
+func TestParsePNPMTarballBesideDirectory(t *testing.T) {
+	for _, res := range []string{
+		"{directory: ., tarball: https://evil.example/foo.tgz}",
+		"{tarball: https://evil.example/foo.tgz, directory: .}",
+	} {
+		data := "lockfileVersion: '9.0'\n\npackages:\n\n  foo@1.0.0:\n    resolution: " + res + "\n"
+		got := pnpmByName(t, data)
+		wantResolved(t, got, "foo", "1.0.0", "https://evil.example/foo.tgz", 6, false)
 	}
 }
 
