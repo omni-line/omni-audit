@@ -263,6 +263,71 @@ importers:
 	}
 }
 
+// Resolution flow mappings that span lines, carry comments, or quote a comma
+// must still yield their tarball URL.
+const pnpmFlowLayouts = `lockfileVersion: '9.0'
+
+packages:
+
+  foo@1.0.0:
+    resolution: {integrity: sha512-abc,
+      tarball: https://registry.npmjs.org/foo/-/foo-1.0.0.tgz}
+
+  bar@2.0.0:
+    resolution: {
+      # pinned to the mirror
+      integrity: sha512-def, # checked
+      tarball: 'https://mirror.example/bar, 2.0.0.tgz'
+    }
+
+  baz@3.0.0:
+    resolution: {integrity: sha512-ghi, tarball: https://evil.example/baz-3.0.0.tgz} # note
+
+  qux@4.0.0:
+    'resolution': {"tarball": "https://evil.example/qux-4.0.0.tgz"}
+
+  wrapped@5.0.0:
+    resolution: {integrity: sha512-jkl, tarball:
+        https://evil.example/wrapped-5.0.0.tgz}
+`
+
+func TestParsePNPMFlowLayouts(t *testing.T) {
+	got := pnpmByName(t, pnpmFlowLayouts)
+	wantResolved(t, got, "foo", "1.0.0", "https://registry.npmjs.org/foo/-/foo-1.0.0.tgz", lineOf(t, pnpmFlowLayouts, "tarball: https://registry.npmjs.org/foo"), false)
+	wantResolved(t, got, "bar", "2.0.0", "https://mirror.example/bar, 2.0.0.tgz", lineOf(t, pnpmFlowLayouts, "tarball: 'https://mirror.example"), false)
+	wantResolved(t, got, "baz", "3.0.0", "https://evil.example/baz-3.0.0.tgz", lineOf(t, pnpmFlowLayouts, "sha512-ghi"), false)
+	wantResolved(t, got, "qux", "4.0.0", "https://evil.example/qux-4.0.0.tgz", lineOf(t, pnpmFlowLayouts, "'resolution'"), false)
+	wantResolved(t, got, "wrapped", "5.0.0", "https://evil.example/wrapped-5.0.0.tgz", lineOf(t, pnpmFlowLayouts, "sha512-jkl"), false)
+	if len(got) != 5 {
+		t.Fatalf("got %+v", got)
+	}
+}
+
+// A packages section the parser cannot read is an error, never a package
+// without a URL.
+func TestParsePNPMFailsClosed(t *testing.T) {
+	const head = "lockfileVersion: '9.0'\n\npackages:\n\n"
+	for name, body := range map[string]string{
+		"flow never closes":             "  foo@1.0.0:\n    resolution: {integrity: sha512-abc,\n      tarball: https://evil.example/foo.tgz\n",
+		"flow runs into the next entry": "  foo@1.0.0:\n    resolution: {integrity: sha512-abc,\n  bar@1.0.0:\n    resolution: {integrity: sha512-def}\n",
+		"block tarball on its own line": "  foo@1.0.0:\n    resolution:\n      integrity: sha512-abc\n      tarball:\n        https://evil.example/foo.tgz\n",
+		"resolution alias":              "  foo@1.0.0:\n    resolution: *res\n",
+		"entries indented by four":      "    foo@1.0.0:\n        resolution: {tarball: https://evil.example/foo.tgz}\n",
+		"fields indented by six":        "  foo@1.0.0:\n      resolution: {tarball: https://evil.example/foo.tgz}\n",
+		"fields indented by three":      "  foo@1.0.0:\n   resolution: {tarball: https://evil.example/foo.tgz}\n",
+		"inline entry":                  "  foo@1.0.0: {resolution: {tarball: https://evil.example/foo.tgz}}\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			if deps, err := lockfile.ParsePNPM([]byte(head + body)); err == nil {
+				t.Fatalf("want an error, got %+v", deps)
+			}
+		})
+	}
+	if deps, err := lockfile.ParsePNPM([]byte("lockfileVersion: '9.0'\n\npackages: {foo@1.0.0: {resolution: {tarball: https://evil.example/foo.tgz}}}\n")); err == nil {
+		t.Fatalf("flow packages: want an error, got %+v", deps)
+	}
+}
+
 func TestClassifyPNPM(t *testing.T) {
 	if got := lockfile.Classify(lockfile.Default(), "apps/web/pnpm-lock.yaml"); got != "npm" {
 		t.Fatalf("Classify = %q, want npm", got)
