@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -28,6 +29,12 @@ import (
 func ParsePNPM(data []byte) ([]Resolved, error) {
 	// pnpm strips a byte order mark; left in, it would hide lockfileVersion.
 	data = bytes.TrimPrefix(data, []byte("\xef\xbb\xbf"))
+	// YAML reads CRLF and a lone CR as line breaks: split lines as pnpm
+	// does, or a CR could hide a field or an entry inside another line.
+	if bytes.IndexByte(data, '\r') >= 0 {
+		data = bytes.ReplaceAll(data, []byte("\r\n"), []byte("\n"))
+		data = bytes.ReplaceAll(data, []byte("\r"), []byte("\n"))
+	}
 	sc := bufio.NewScanner(bytes.NewReader(data))
 	sc.Buffer(make([]byte, 64*1024), 1024*1024)
 
@@ -74,7 +81,7 @@ func ParsePNPM(data []byte) ([]Resolved, error) {
 	for sc.Scan() {
 		lineNo++
 		line := strings.TrimRight(sc.Text(), " \t\r")
-		trimmed := strings.TrimSpace(line)
+		trimmed := pnpmTrim(line)
 		indent := len(line) - len(strings.TrimLeft(line, " "))
 		blank := trimmed == "" || strings.HasPrefix(trimmed, "#")
 
@@ -400,11 +407,11 @@ func pnpmKeyNameVersion(key string, major int) (name, version string) {
 func pnpmEntryKey(trimmed string) (key, inline string, err error) {
 	raw := strings.TrimSuffix(trimmed, ":")
 	if raw == trimmed {
-		i := strings.Index(trimmed, ": ")
+		i := pnpmValueSep(trimmed)
 		if i <= 0 {
 			return "", "", errors.New("unexpected line")
 		}
-		raw, inline = trimmed[:i], strings.TrimSpace(trimmed[i+2:])
+		raw, inline = trimmed[:i], pnpmTrim(trimmed[i+2:])
 	}
 	key, err = pnpmScalar(raw)
 	if err == nil && key == "" {
@@ -425,7 +432,7 @@ func pnpmKeyValue(line string) (key, val string, err error) {
 	if err != nil || key == "" || key == "<<" {
 		return "", "", errors.New("unsupported key")
 	}
-	return key, strings.TrimSpace(val), nil
+	return key, pnpmTrim(val), nil
 }
 
 // pnpmPair is one "key: value" of a flow mapping; off is where the key starts.
@@ -499,13 +506,13 @@ func pnpmScalarStart(b []byte, i int) bool {
 func pnpmAddPair(pairs []pnpmPair, b []byte, from, to int) []pnpmPair {
 	part := string(b[from:to])
 	k, v, ok := strings.Cut(part, ":")
-	key := strings.TrimSpace(k)
+	key := pnpmTrim(k)
 	if !ok || key == "" {
 		return pairs
 	}
 	return append(pairs, pnpmPair{
 		key: key,
-		val: strings.TrimSpace(v),
+		val: pnpmTrim(v),
 		off: from + strings.Index(part, key),
 	})
 }
@@ -528,7 +535,7 @@ func pnpmMajor(val string) (int, bool) {
 // their value would be misread. Errors never quote the value, which may hold
 // credentials.
 func pnpmScalar(s string) (string, error) {
-	s = strings.TrimSpace(s)
+	s = pnpmTrim(s)
 	if s == "" || s[0] == '#' {
 		return "", nil
 	}
@@ -543,7 +550,7 @@ func pnpmScalar(s string) (string, error) {
 	}
 	for i := 1; i < len(s); i++ {
 		if s[i] == '#' && (s[i-1] == ' ' || s[i-1] == '\t' || s[i-1] == '\n') {
-			s = strings.TrimSpace(s[:i])
+			s = pnpmTrim(s[:i])
 			break
 		}
 	}
@@ -688,26 +695,72 @@ func pnpmAfterQuote(rest string) error {
 	return errors.New("unexpected text after quoted value")
 }
 
-// pnpmLineValue returns the value of a "key: value" or "- value" line, or ""
-// when the line has none.
-func pnpmLineValue(t string) string {
-	dash := false
-	for t == "-" || strings.HasPrefix(t, "- ") {
-		t, dash = strings.TrimSpace(t[1:]), true
-	}
-	i := 0
-	if t != "" && (t[0] == '\'' || t[0] == '"') {
-		if j := strings.IndexByte(t[1:], t[0]); j >= 0 {
-			i = j + 2 // past a quoted key
+// pnpmTrim trims YAML white space (spaces, tabs, and the line breaks of
+// joined lines). Unicode spaces are content to YAML and are kept.
+func pnpmTrim(s string) string {
+	return strings.Trim(s, " \t\n")
+}
+
+// pnpmValueSep returns the index of the first ":" that YAML reads as the end
+// of a key: one followed by a space or a tab. It returns -1 if there is none.
+func pnpmValueSep(s string) int {
+	for i := 0; i+1 < len(s); i++ {
+		if s[i] == ':' && (s[i+1] == ' ' || s[i+1] == '\t') {
+			return i
 		}
 	}
-	if j := strings.Index(t[i:], ": "); j >= 0 {
-		return strings.TrimSpace(t[i+j+2:])
+	return -1
+}
+
+// pnpmLineValue returns the value of a "key: value" or "- value" line, the
+// line itself when it starts with a value rather than a key (a value on the
+// line after its key), or "" when it is a key with no value.
+func pnpmLineValue(t string) string {
+	for t == "-" || strings.HasPrefix(t, "- ") || strings.HasPrefix(t, "-\t") {
+		t = pnpmTrim(t[1:])
 	}
-	if dash {
+	v := pnpmSkipProperties(t)
+	if v == "" {
 		return t
 	}
+	switch v[0] {
+	case '{', '[', '|', '>':
+		return t
+	case '\'', '"':
+		end := pnpmQuoteEnd(v)
+		if end < 0 {
+			return t
+		}
+		rest := strings.TrimLeft(v[end:], " \t")
+		switch {
+		case rest == ":":
+			return ""
+		case strings.HasPrefix(rest, ": ") || strings.HasPrefix(rest, ":\t"):
+			return pnpmTrim(rest[2:])
+		}
+		return t
+	}
+	if j := pnpmValueSep(t); j >= 0 {
+		return pnpmTrim(t[j+2:])
+	}
 	return ""
+}
+
+// pnpmQuoteEnd returns the index just past the quoted scalar s starts with,
+// or -1 when it does not close on the line.
+func pnpmQuoteEnd(s string) int {
+	q := s[0]
+	for i := 1; i < len(s); i++ {
+		switch {
+		case q == '"' && s[i] == '\\':
+			i++
+		case q == '\'' && s[i] == '\'' && i+1 < len(s) && s[i+1] == '\'':
+			i++
+		case s[i] == q:
+			return i + 1
+		}
+	}
+	return -1
 }
 
 // pnpmSkipProperties drops a leading anchor or tag from a value.
@@ -731,18 +784,7 @@ func pnpmValueOpen(v string) bool {
 	}
 	switch v[0] {
 	case '\'', '"':
-		q := v[0]
-		for i := 1; i < len(v); i++ {
-			switch {
-			case q == '"' && v[i] == '\\':
-				i++
-			case v[i] == q && q == '\'' && i+1 < len(v) && v[i+1] == '\'':
-				i++
-			case v[i] == q:
-				return false
-			}
-		}
-		return true
+		return pnpmQuoteEnd(v) < 0
 	case '{', '[':
 		_, closed := pnpmFlowMap(v)
 		return !closed
@@ -773,7 +815,11 @@ func pnpmURLReadable(v string) bool {
 	if !strings.Contains(lower, "://") && !strings.HasPrefix(lower, "http:") && !strings.HasPrefix(lower, "https:") {
 		return true // a path or git shorthand, not a registry URL
 	}
-	if strings.ContainsAny(v, "\\ \t\r\n") {
+	// Host trims spaces and parses what is left: any space, control, or
+	// invisible character would make it read another URL than pnpm does.
+	if strings.IndexFunc(v, func(r rune) bool {
+		return r == '\\' || unicode.IsSpace(r) || unicode.IsControl(r) || unicode.Is(unicode.Cf, r)
+	}) >= 0 {
 		return false
 	}
 	_, ok := Host(v)
