@@ -3,9 +3,11 @@ package lockfile
 import (
 	"bufio"
 	"bytes"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 // ParsePNPM extracts locked packages from pnpm-lock.yaml (lockfileVersion
@@ -18,10 +20,11 @@ import (
 // Local.
 //
 // The parser reads the layout pnpm writes, including resolution mappings that
-// span lines. Anything else in the packages section (other indentation, an
-// inline entry, a resolution that is not a mapping or never closes, a URL on
-// its own line) is an error, so the lockfile is reported instead of leaving a
-// package out of the source audit.
+// span lines and quoted, escaped, or commented values. Anything else (other
+// indentation, an inline entry, a resolution that is not a mapping or never
+// closes, a URL on its own line or in a block scalar, anchors, aliases, tags,
+// merge keys, an unreadable lockfileVersion) is an error, so the lockfile is
+// reported instead of leaving a package out of the audit.
 func ParsePNPM(data []byte) ([]Resolved, error) {
 	sc := bufio.NewScanner(bytes.NewReader(data))
 	sc.Buffer(make([]byte, 64*1024), 1024*1024)
@@ -90,13 +93,18 @@ func ParsePNPM(data []byte) ([]Resolved, error) {
 			if trimmed == "---" {
 				continue
 			}
-			key, val, _ := strings.Cut(trimmed, ":")
-			val = strings.TrimSpace(val)
-			switch unquoteYAML(key) {
+			key, val, err := pnpmKeyValue(trimmed)
+			if err != nil {
+				return nil, pnpmErr(lineNo, err.Error())
+			}
+			switch key {
 			case "lockfileVersion":
-				if m, ok := pnpmMajor(val); ok {
-					major = m
+				// The version decides how keys are read: never guess it.
+				m, ok := pnpmMajor(val)
+				if !ok {
+					return nil, pnpmErr(lineNo, "unreadable lockfileVersion")
 				}
+				major = m
 			case "packages":
 				if val != "" && val != "{}" && !strings.HasPrefix(val, "#") {
 					return nil, pnpmErr(lineNo, "packages is not a block mapping")
@@ -112,23 +120,25 @@ func ParsePNPM(data []byte) ([]Resolved, error) {
 		switch {
 		case indent == 2:
 			flush()
-			key, inline, ok := pnpmEntryKey(trimmed)
-			if !ok || (inline != "" && inline != "{}") {
+			key, inline, err := pnpmEntryKey(trimmed)
+			if err != nil || (inline != "" && inline != "{}" && !strings.HasPrefix(inline, "#")) {
 				return nil, pnpmErr(lineNo, "unsupported package entry")
 			}
 			inEntry = true
 			e = pnpmEntry{key: key, keyLine: lineNo}
 		case indent == 4 && inEntry:
 			inFields, inResBlock = true, false
-			key, val, ok := strings.Cut(trimmed, ":")
-			if !ok {
-				continue
+			if trimmed == "-" || strings.HasPrefix(trimmed, "- ") {
+				continue // a sequence item of the previous field
 			}
-			val = strings.TrimSpace(val)
-			switch unquoteYAML(key) {
+			key, val, err := pnpmKeyValue(trimmed)
+			if err != nil {
+				return nil, pnpmErr(lineNo, err.Error())
+			}
+			switch key {
 			case "resolution":
 				e.resLine = lineNo
-				if val == "" {
+				if val == "" || strings.HasPrefix(val, "#") {
 					inResBlock = true
 					continue
 				}
@@ -142,20 +152,26 @@ func ParsePNPM(data []byte) ([]Resolved, error) {
 				if open {
 					flow, flowLine = val, lineNo
 				}
-			case "name":
-				e.name = unquoteYAML(val)
-			case "version":
-				e.version = unquoteYAML(val)
+			case "name", "version":
+				v, err := pnpmScalar(val)
+				if err != nil {
+					return nil, pnpmErr(lineNo, key+": "+err.Error())
+				}
+				if key == "name" {
+					e.name = v
+				} else {
+					e.version = v
+				}
 			}
 		case indent >= 6 && inFields:
 			if !inResBlock {
 				continue
 			}
-			key, val, ok := strings.Cut(trimmed, ":")
-			if !ok {
-				continue
+			key, val, err := pnpmKeyValue(trimmed)
+			if err != nil {
+				return nil, pnpmErr(lineNo, err.Error())
 			}
-			if err := e.setResolution(unquoteYAML(key), unquoteYAML(val), lineNo); err != nil {
+			if err := e.setResolution(key, val, lineNo); err != nil {
 				return nil, err
 			}
 		default:
@@ -190,7 +206,18 @@ type pnpmEntry struct {
 	tarballAt int
 }
 
-func (e *pnpmEntry) setResolution(key, val string, line int) error {
+// setResolution records one resolution field. key is decoded; raw is the value
+// as written.
+func (e *pnpmEntry) setResolution(key, raw string, line int) error {
+	switch key {
+	case "tarball", "repo", "type", "directory":
+	default:
+		return nil // integrity, commit, path: not part of the source audit
+	}
+	val, err := pnpmScalar(raw)
+	if err != nil {
+		return pnpmErr(line, "resolution "+key+": "+err.Error())
+	}
 	switch key {
 	case "tarball", "repo":
 		// The URL on a line of its own would go unread: refuse it.
@@ -218,7 +245,12 @@ func (e *pnpmEntry) setFlow(text string, line int) (open bool, err error) {
 		return true, nil
 	}
 	for _, p := range pairs {
-		if err := e.setResolution(p.key, p.val, line+strings.Count(text[:p.off], "\n")); err != nil {
+		at := line + strings.Count(text[:p.off], "\n")
+		key, err := pnpmScalar(p.key)
+		if err != nil || key == "" || key == "<<" {
+			return false, pnpmErr(at, "unsupported resolution key")
+		}
+		if err := e.setResolution(key, p.val, at); err != nil {
 			return false, err
 		}
 	}
@@ -299,16 +331,37 @@ func pnpmKeyNameVersion(key string, major int) (name, version string) {
 	return name, version
 }
 
-// pnpmEntryKey splits a "  key:" line into the key, unquoted, and the inline
+// pnpmEntryKey splits a "  key:" line into the decoded key and the inline
 // value of a "  key: {}" line.
-func pnpmEntryKey(trimmed string) (key, inline string, ok bool) {
-	if strings.HasSuffix(trimmed, ":") {
-		return unquoteYAML(strings.TrimSuffix(trimmed, ":")), "", true
+func pnpmEntryKey(trimmed string) (key, inline string, err error) {
+	raw := strings.TrimSuffix(trimmed, ":")
+	if raw == trimmed {
+		i := strings.Index(trimmed, ": ")
+		if i <= 0 {
+			return "", "", errors.New("unexpected line")
+		}
+		raw, inline = trimmed[:i], strings.TrimSpace(trimmed[i+2:])
 	}
-	if i := strings.Index(trimmed, ": "); i > 0 {
-		return unquoteYAML(trimmed[:i]), strings.TrimSpace(trimmed[i+2:]), true
+	key, err = pnpmScalar(raw)
+	if err == nil && key == "" {
+		err = errors.New("empty key")
 	}
-	return "", "", false
+	return key, inline, err
+}
+
+// pnpmKeyValue splits a "key: value" line into the decoded key and the value
+// as written. Keys other than plain or quoted scalars (merge keys, explicit
+// keys, aliases) are errors.
+func pnpmKeyValue(line string) (key, val string, err error) {
+	raw, val, ok := strings.Cut(line, ":")
+	if !ok {
+		return "", "", errors.New("unexpected line")
+	}
+	key, err = pnpmScalar(raw)
+	if err != nil || key == "" || key == "<<" {
+		return "", "", fmt.Errorf("unsupported key %.40q", strings.TrimSpace(raw))
+	}
+	return key, strings.TrimSpace(val), nil
 }
 
 // pnpmPair is one "key: value" of a flow mapping; off is where the key starts.
@@ -378,8 +431,8 @@ func pnpmScalarStart(b []byte, i int) bool {
 	return j < 0 || strings.IndexByte("{[,:", b[j]) >= 0
 }
 
-// pnpmAddPair appends the "key: value" in b[from:to]. A value that spans lines
-// is folded onto one.
+// pnpmAddPair appends the "key: value" in b[from:to], both as written. A
+// value that spans lines is folded onto one.
 func pnpmAddPair(pairs []pnpmPair, b []byte, from, to int) []pnpmPair {
 	part := string(b[from:to])
 	k, v, ok := strings.Cut(part, ":")
@@ -388,14 +441,17 @@ func pnpmAddPair(pairs []pnpmPair, b []byte, from, to int) []pnpmPair {
 		return pairs
 	}
 	return append(pairs, pnpmPair{
-		key: unquoteYAML(key),
-		val: unquoteYAML(strings.Join(strings.Fields(v), " ")),
+		key: key,
+		val: strings.Join(strings.Fields(v), " "),
 		off: from + strings.Index(part, key),
 	})
 }
 
 func pnpmMajor(val string) (int, bool) {
-	v := unquoteYAML(strings.TrimSpace(val))
+	v, err := pnpmScalar(val)
+	if err != nil {
+		return 0, false
+	}
 	if i := strings.IndexByte(v, '.'); i >= 0 {
 		v = v[:i]
 	}
@@ -403,21 +459,102 @@ func pnpmMajor(val string) (int, bool) {
 	return n, err == nil
 }
 
-// unquoteYAML removes single or double quotes around a YAML scalar. A doubled
-// single quote inside single quotes is an escaped quote.
-func unquoteYAML(s string) string {
+// pnpmScalar decodes one YAML scalar: plain, 'single' or "double" quoted,
+// optionally followed by a "# comment". Block scalars (| >), anchors, aliases,
+// tags and collections are errors, as their value would be misread.
+func pnpmScalar(s string) (string, error) {
 	s = strings.TrimSpace(s)
-	if len(s) < 2 {
-		return s
+	if s == "" || s[0] == '#' {
+		return "", nil
 	}
-	switch {
-	case s[0] == '\'' && s[len(s)-1] == '\'':
-		return strings.ReplaceAll(s[1:len(s)-1], "''", "'")
-	case s[0] == '"' && s[len(s)-1] == '"':
-		if u, err := strconv.Unquote(s); err == nil {
-			return u
+	switch s[0] {
+	case '\'':
+		var b strings.Builder
+		for i := 1; i < len(s); i++ {
+			switch {
+			case s[i] != '\'':
+				b.WriteByte(s[i])
+			case i+1 < len(s) && s[i+1] == '\'':
+				b.WriteByte('\'') // '' is an escaped quote
+				i++
+			default:
+				return b.String(), pnpmAfterQuote(s[i+1:])
+			}
 		}
-		return s[1 : len(s)-1]
+		return "", errors.New("unterminated quoted value")
+	case '"':
+		return pnpmDoubleQuoted(s)
+	case '|', '>', '&', '*', '!', '{', '[', '%', '@', '`':
+		return "", fmt.Errorf("unsupported value %.40q", s)
 	}
-	return s
+	if len(s) > 1 && strings.IndexByte("-?:", s[0]) >= 0 && (s[1] == ' ' || s[1] == '\t') {
+		return "", fmt.Errorf("unsupported value %.40q", s)
+	}
+	for i := 1; i < len(s); i++ {
+		if s[i] == '#' && (s[i-1] == ' ' || s[i-1] == '\t') {
+			s = s[:i]
+			break
+		}
+	}
+	return strings.TrimSpace(s), nil
+}
+
+// pnpmAfterQuote accepts what may follow a closing quote: nothing, or a
+// comment.
+func pnpmAfterQuote(rest string) error {
+	r := strings.TrimLeft(rest, " \t")
+	if r == "" || (r[0] == '#' && len(r) < len(rest)) {
+		return nil
+	}
+	return fmt.Errorf("unexpected %.20q after quoted value", r)
+}
+
+// pnpmEscapes are YAML's single-character escapes in double-quoted scalars.
+var pnpmEscapes = map[byte]string{
+	'0': "\x00", 'a': "\a", 'b': "\b", 't': "\t", '\t': "\t", 'n': "\n",
+	'v': "\v", 'f': "\f", 'r': "\r", 'e': "\x1b", ' ': " ", '"': `"`,
+	'/': "/", '\\': `\`, 'N': "\u0085", '_': " ", 'L': " ",
+	'P': " ",
+}
+
+// pnpmDoubleQuoted decodes a YAML double-quoted scalar starting at s[0].
+func pnpmDoubleQuoted(s string) (string, error) {
+	var b strings.Builder
+	for i := 1; i < len(s); i++ {
+		switch s[i] {
+		case '"':
+			return b.String(), pnpmAfterQuote(s[i+1:])
+		case '\\':
+		default:
+			b.WriteByte(s[i])
+			continue
+		}
+		i++
+		if i == len(s) {
+			break
+		}
+		if r, ok := pnpmEscapes[s[i]]; ok {
+			b.WriteString(r)
+			continue
+		}
+		n := 0
+		switch s[i] {
+		case 'x':
+			n = 2
+		case 'u':
+			n = 4
+		case 'U':
+			n = 8
+		}
+		if n == 0 || i+n >= len(s) {
+			return "", fmt.Errorf("unsupported escape %.12q", s[i-1:])
+		}
+		r, err := strconv.ParseUint(s[i+1:i+1+n], 16, 32)
+		if err != nil || r > utf8.MaxRune {
+			return "", fmt.Errorf("unsupported escape %.12q", s[i-1:])
+		}
+		b.WriteRune(rune(r))
+		i += n
+	}
+	return "", errors.New("unterminated quoted value")
 }
