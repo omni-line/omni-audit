@@ -366,6 +366,7 @@ func TestParsePNPMFailsClosed(t *testing.T) {
 		"backslash in URL":               v9("  foo@1.0.0:\n    resolution: {tarball: \"https://registry.npmjs.org\\\\@evil.example/foo.tgz\"}\n"),
 		"block value continues":          v9("  foo@1.0.0:\n    resolution:\n      tarball: h\n        ttps://evil.example/foo.tgz\n"),
 		"version continues":              v9("  foo@https://evil.example/foo.tgz:\n    resolution: {tarball: https://evil.example/foo.tgz}\n    version: 1.0\n      .0\n"),
+		"resolution over 32 lines":       v9("  foo@1.0.0:\n    resolution: {integrity: sha512-abc,\n" + strings.Repeat("      k: v,\n", 32) + "      tarball: https://evil.example/foo.tgz}\n"),
 		"merge key":                      v9("  foo@1.0.0:\n    <<: *base\n"),
 		"explicit key":                   v9("  foo@1.0.0:\n    ? resolution\n    : {tarball: https://evil.example/foo.tgz}\n"),
 		"entries indented by four":       v9("    foo@1.0.0:\n        resolution: {tarball: https://evil.example/foo.tgz}\n"),

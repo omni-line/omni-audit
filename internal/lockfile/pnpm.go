@@ -77,7 +77,15 @@ func ParsePNPM(data []byte) ([]Resolved, error) {
 			if !blank && indent <= 2 {
 				return nil, pnpmErr(flowLine, "resolution mapping is not closed")
 			}
+			// pnpm writes a resolution on one line. Bound the lines kept
+			// open, and rescan the mapping only when a line may close it.
+			if lineNo-flowLine >= pnpmMaxFlowLines || len(flow)+len(trimmed) >= pnpmMaxFlowBytes {
+				return nil, pnpmErr(flowLine, "resolution mapping is too long")
+			}
 			flow += "\n" + trimmed
+			if !strings.ContainsAny(trimmed, "}]") {
+				continue
+			}
 			open, err := e.setFlow(flow, flowLine)
 			if err != nil {
 				return nil, err
@@ -203,6 +211,12 @@ func ParsePNPM(data []byte) ([]Resolved, error) {
 	flush()
 	return out, nil
 }
+
+// Limits for a resolution flow mapping that spans lines.
+const (
+	pnpmMaxFlowLines = 32
+	pnpmMaxFlowBytes = 16 << 10
+)
 
 func pnpmErr(line int, msg string) error {
 	return fmt.Errorf("line %d: %s", line, msg)
