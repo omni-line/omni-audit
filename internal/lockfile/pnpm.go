@@ -26,6 +26,8 @@ import (
 // merge keys, an unreadable lockfileVersion) is an error, so the lockfile is
 // reported instead of leaving a package out of the audit.
 func ParsePNPM(data []byte) ([]Resolved, error) {
+	// pnpm strips a byte order mark; left in, it would hide lockfileVersion.
+	data = bytes.TrimPrefix(data, []byte("\xef\xbb\xbf"))
 	sc := bufio.NewScanner(bytes.NewReader(data))
 	sc.Buffer(make([]byte, 64*1024), 1024*1024)
 
@@ -39,6 +41,8 @@ func ParsePNPM(data []byte) ([]Resolved, error) {
 		inEntry    bool
 		inFields   bool // the entry has had a field line
 		inResBlock bool
+		resIndent  int  // indentation of the block resolution's fields
+		inScalar   bool // the last field was name or version
 		e          pnpmEntry
 
 		flow     string // a resolution flow mapping still open
@@ -127,7 +131,7 @@ func ParsePNPM(data []byte) ([]Resolved, error) {
 			inEntry = true
 			e = pnpmEntry{key: key, keyLine: lineNo}
 		case indent == 4 && inEntry:
-			inFields, inResBlock = true, false
+			inFields, inResBlock, resIndent, inScalar = true, false, 0, false
 			if trimmed == "-" || strings.HasPrefix(trimmed, "- ") {
 				continue // a sequence item of the previous field
 			}
@@ -153,6 +157,7 @@ func ParsePNPM(data []byte) ([]Resolved, error) {
 					flow, flowLine = val, lineNo
 				}
 			case "name", "version":
+				inScalar = true
 				v, err := pnpmScalar(val)
 				if err != nil {
 					return nil, pnpmErr(lineNo, key+": "+err.Error())
@@ -164,8 +169,19 @@ func ParsePNPM(data []byte) ([]Resolved, error) {
 				}
 			}
 		case indent >= 6 && inFields:
+			// A deeper line continues the value above it, which would be
+			// read only in part: name and version, or a resolution field.
+			if inScalar {
+				return nil, pnpmErr(lineNo, "value continues on the next line")
+			}
 			if !inResBlock {
 				continue
+			}
+			if resIndent == 0 {
+				resIndent = indent
+			}
+			if indent != resIndent {
+				return nil, pnpmErr(lineNo, "resolution value continues on the next line")
 			}
 			key, val, err := pnpmKeyValue(trimmed)
 			if err != nil {
@@ -223,6 +239,9 @@ func (e *pnpmEntry) setResolution(key, raw string, line int) error {
 		// The URL on a line of its own would go unread: refuse it.
 		if val == "" {
 			return pnpmErr(line, "resolution "+key+" has no value on its line")
+		}
+		if !pnpmURLReadable(val) {
+			return pnpmErr(line, "resolution "+key+" is not a URL the audit can read")
 		}
 		if key == "repo" {
 			e.repo = val
@@ -359,7 +378,7 @@ func pnpmKeyValue(line string) (key, val string, err error) {
 	}
 	key, err = pnpmScalar(raw)
 	if err != nil || key == "" || key == "<<" {
-		return "", "", fmt.Errorf("unsupported key %.40q", strings.TrimSpace(raw))
+		return "", "", errors.New("unsupported key")
 	}
 	return key, strings.TrimSpace(val), nil
 }
@@ -431,8 +450,7 @@ func pnpmScalarStart(b []byte, i int) bool {
 	return j < 0 || strings.IndexByte("{[,:", b[j]) >= 0
 }
 
-// pnpmAddPair appends the "key: value" in b[from:to], both as written. A
-// value that spans lines is folded onto one.
+// pnpmAddPair appends the "key: value" in b[from:to], both as written.
 func pnpmAddPair(pairs []pnpmPair, b []byte, from, to int) []pnpmPair {
 	part := string(b[from:to])
 	k, v, ok := strings.Cut(part, ":")
@@ -442,7 +460,7 @@ func pnpmAddPair(pairs []pnpmPair, b []byte, from, to int) []pnpmPair {
 	}
 	return append(pairs, pnpmPair{
 		key: key,
-		val: strings.Join(strings.Fields(v), " "),
+		val: strings.TrimSpace(v),
 		off: from + strings.Index(part, key),
 	})
 }
@@ -460,8 +478,10 @@ func pnpmMajor(val string) (int, bool) {
 }
 
 // pnpmScalar decodes one YAML scalar: plain, 'single' or "double" quoted,
-// optionally followed by a "# comment". Block scalars (| >), anchors, aliases,
-// tags and collections are errors, as their value would be misread.
+// optionally followed by a "# comment", and folded where it spans lines.
+// Block scalars (| >), anchors, aliases, tags and collections are errors, as
+// their value would be misread. Errors never quote the value, which may hold
+// credentials.
 func pnpmScalar(s string) (string, error) {
 	s = strings.TrimSpace(s)
 	if s == "" || s[0] == '#' {
@@ -469,72 +489,126 @@ func pnpmScalar(s string) (string, error) {
 	}
 	switch s[0] {
 	case '\'':
-		var b strings.Builder
-		for i := 1; i < len(s); i++ {
-			switch {
-			case s[i] != '\'':
-				b.WriteByte(s[i])
-			case i+1 < len(s) && s[i+1] == '\'':
-				b.WriteByte('\'') // '' is an escaped quote
-				i++
-			default:
-				return b.String(), pnpmAfterQuote(s[i+1:])
-			}
-		}
-		return "", errors.New("unterminated quoted value")
+		return pnpmSingleQuoted(s)
 	case '"':
 		return pnpmDoubleQuoted(s)
-	case '|', '>', '&', '*', '!', '{', '[', '%', '@', '`':
-		return "", fmt.Errorf("unsupported value %.40q", s)
 	}
-	if len(s) > 1 && strings.IndexByte("-?:", s[0]) >= 0 && (s[1] == ' ' || s[1] == '\t') {
-		return "", fmt.Errorf("unsupported value %.40q", s)
+	if kind := pnpmIndicator(s); kind != "" {
+		return "", errors.New("unsupported " + kind)
 	}
 	for i := 1; i < len(s); i++ {
-		if s[i] == '#' && (s[i-1] == ' ' || s[i-1] == '\t') {
-			s = s[:i]
+		if s[i] == '#' && (s[i-1] == ' ' || s[i-1] == '\t' || s[i-1] == '\n') {
+			s = strings.TrimSpace(s[:i])
 			break
 		}
 	}
-	return strings.TrimSpace(s), nil
+	var b []byte
+	for i := 0; i < len(s); i++ {
+		if s[i] == '\n' {
+			b, i = pnpmFold(b, s, i)
+			continue
+		}
+		b = append(b, s[i])
+	}
+	return string(b), nil
 }
 
-// pnpmAfterQuote accepts what may follow a closing quote: nothing, or a
-// comment.
-func pnpmAfterQuote(rest string) error {
-	r := strings.TrimLeft(rest, " \t")
-	if r == "" || (r[0] == '#' && len(r) < len(rest)) {
-		return nil
+// pnpmIndicator names the YAML construct a plain value starts with, or "".
+func pnpmIndicator(s string) string {
+	switch s[0] {
+	case '|', '>':
+		return "block scalar"
+	case '&':
+		return "anchor"
+	case '*':
+		return "alias"
+	case '!':
+		return "tag"
+	case '{', '[':
+		return "collection"
+	case '%', '@', '`':
+		return "reserved indicator"
 	}
-	return fmt.Errorf("unexpected %.20q after quoted value", r)
+	if len(s) > 1 && strings.IndexByte("-?:", s[0]) >= 0 && strings.IndexByte(" \t\n", s[1]) >= 0 {
+		return "indicator"
+	}
+	return ""
+}
+
+// pnpmFold folds the line break at s[i] as YAML does: blanks around it go,
+// and it becomes a space, or a newline for each empty line that follows. It
+// returns the index of the last byte it read.
+func pnpmFold(b []byte, s string, i int) ([]byte, int) {
+	for len(b) > 0 && (b[len(b)-1] == ' ' || b[len(b)-1] == '\t') {
+		b = b[:len(b)-1]
+	}
+	breaks := 0
+	for ; i < len(s) && strings.IndexByte(" \t\n", s[i]) >= 0; i++ {
+		if s[i] == '\n' {
+			breaks++
+		}
+	}
+	if breaks == 1 {
+		b = append(b, ' ')
+	} else {
+		b = append(b, strings.Repeat("\n", breaks-1)...)
+	}
+	return b, i - 1
+}
+
+func pnpmSingleQuoted(s string) (string, error) {
+	var b []byte
+	for i := 1; i < len(s); i++ {
+		switch {
+		case s[i] == '\n':
+			b, i = pnpmFold(b, s, i)
+		case s[i] != '\'':
+			b = append(b, s[i])
+		case i+1 < len(s) && s[i+1] == '\'':
+			b = append(b, '\'') // '' is an escaped quote
+			i++
+		default:
+			return string(b), pnpmAfterQuote(s[i+1:])
+		}
+	}
+	return "", errors.New("unterminated quoted value")
 }
 
 // pnpmEscapes are YAML's single-character escapes in double-quoted scalars.
 var pnpmEscapes = map[byte]string{
 	'0': "\x00", 'a': "\a", 'b': "\b", 't': "\t", '\t': "\t", 'n': "\n",
 	'v': "\v", 'f': "\f", 'r': "\r", 'e': "\x1b", ' ': " ", '"': `"`,
-	'/': "/", '\\': `\`, 'N': "\u0085", '_': " ", 'L': " ",
-	'P': " ",
+	'/': "/", '\\': `\`, 'N': "\u0085", '_': "\u00a0", 'L': "\u2028",
+	'P': "\u2029",
 }
 
-// pnpmDoubleQuoted decodes a YAML double-quoted scalar starting at s[0].
 func pnpmDoubleQuoted(s string) (string, error) {
-	var b strings.Builder
+	var b []byte
 	for i := 1; i < len(s); i++ {
 		switch s[i] {
 		case '"':
-			return b.String(), pnpmAfterQuote(s[i+1:])
+			return string(b), pnpmAfterQuote(s[i+1:])
+		case '\n':
+			b, i = pnpmFold(b, s, i)
+			continue
 		case '\\':
 		default:
-			b.WriteByte(s[i])
+			b = append(b, s[i])
 			continue
 		}
 		i++
 		if i == len(s) {
 			break
 		}
+		if s[i] == '\n' {
+			// An escaped line break joins the lines without a space.
+			for i+1 < len(s) && strings.IndexByte(" \t\n", s[i+1]) >= 0 {
+				i++
+			}
+			continue
+		}
 		if r, ok := pnpmEscapes[s[i]]; ok {
-			b.WriteString(r)
+			b = append(b, r...)
 			continue
 		}
 		n := 0
@@ -547,14 +621,42 @@ func pnpmDoubleQuoted(s string) (string, error) {
 			n = 8
 		}
 		if n == 0 || i+n >= len(s) {
-			return "", fmt.Errorf("unsupported escape %.12q", s[i-1:])
+			return "", errors.New("unsupported escape")
 		}
 		r, err := strconv.ParseUint(s[i+1:i+1+n], 16, 32)
 		if err != nil || r > utf8.MaxRune {
-			return "", fmt.Errorf("unsupported escape %.12q", s[i-1:])
+			return "", errors.New("unsupported escape")
 		}
-		b.WriteRune(rune(r))
+		b = utf8.AppendRune(b, rune(r))
 		i += n
 	}
 	return "", errors.New("unterminated quoted value")
+}
+
+// pnpmAfterQuote accepts what may follow a closing quote: nothing, or a
+// comment.
+func pnpmAfterQuote(rest string) error {
+	r := strings.TrimLeft(rest, " \t\n")
+	if r == "" || (r[0] == '#' && len(r) < len(rest)) {
+		return nil
+	}
+	return errors.New("unexpected text after quoted value")
+}
+
+// pnpmURLReadable reports whether the source audit can read a resolution URL.
+// A web URL that does not parse, or holds whitespace or a backslash (which
+// URL parsers disagree on), would otherwise be skipped without a warning.
+func pnpmURLReadable(v string) bool {
+	lower := strings.ToLower(v)
+	if skippedURL(lower) {
+		return true
+	}
+	if !strings.Contains(lower, "://") && !strings.HasPrefix(lower, "http:") && !strings.HasPrefix(lower, "https:") {
+		return true // a path or git shorthand, not a registry URL
+	}
+	if strings.ContainsAny(v, "\\ \t\r\n") {
+		return false
+	}
+	_, ok := Host(v)
+	return ok
 }

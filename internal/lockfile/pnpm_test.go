@@ -277,7 +277,7 @@ packages:
     resolution: {
       # pinned to the mirror
       integrity: sha512-def, # checked
-      tarball: 'https://mirror.example/bar, 2.0.0.tgz'
+      tarball: 'https://mirror.example/bar,2.0.0.tgz'
     }
 
   baz@3.0.0:
@@ -294,7 +294,7 @@ packages:
 func TestParsePNPMFlowLayouts(t *testing.T) {
 	got := pnpmByName(t, pnpmFlowLayouts)
 	wantResolved(t, got, "foo", "1.0.0", "https://registry.npmjs.org/foo/-/foo-1.0.0.tgz", lineOf(t, pnpmFlowLayouts, "tarball: https://registry.npmjs.org/foo"), false)
-	wantResolved(t, got, "bar", "2.0.0", "https://mirror.example/bar, 2.0.0.tgz", lineOf(t, pnpmFlowLayouts, "tarball: 'https://mirror.example"), false)
+	wantResolved(t, got, "bar", "2.0.0", "https://mirror.example/bar,2.0.0.tgz", lineOf(t, pnpmFlowLayouts, "tarball: 'https://mirror.example"), false)
 	wantResolved(t, got, "baz", "3.0.0", "https://evil.example/baz-3.0.0.tgz", lineOf(t, pnpmFlowLayouts, "sha512-ghi"), false)
 	wantResolved(t, got, "qux", "4.0.0", "https://evil.example/qux-4.0.0.tgz", lineOf(t, pnpmFlowLayouts, "'resolution'"), false)
 	wantResolved(t, got, "wrapped", "5.0.0", "https://evil.example/wrapped-5.0.0.tgz", lineOf(t, pnpmFlowLayouts, "sha512-jkl"), false)
@@ -320,6 +320,10 @@ packages:
   fragment@1.0.0:
     resolution:
       tarball: https://registry.npmjs.org/fragment/-/fragment-1.0.0.tgz#sha1 # kept
+
+  joined@1.0.0:
+    resolution: {tarball: "https://registry.npmjs.org\
+      /joined/-/joined-1.0.0.tgz"}
 `
 
 func TestParsePNPMScalars(t *testing.T) {
@@ -327,13 +331,18 @@ func TestParsePNPMScalars(t *testing.T) {
 	wantResolved(t, got, "quoted", "1.0.0", "https://registry.npmjs.org/quoted/-/quoted-1.0.0.tgz", lineOf(t, pnpmScalars, "tarball: 'https://registry.npmjs.org/quoted"), false)
 	wantResolved(t, got, "escaped", "1.0.0", "https://registry.npmjs.org/escaped/-/escaped-1.0.0.tgz", lineOf(t, pnpmScalars, "u002fescaped"), false)
 	wantResolved(t, got, "fragment", "1.0.0", "https://registry.npmjs.org/fragment/-/fragment-1.0.0.tgz#sha1", lineOf(t, pnpmScalars, "fragment-1.0.0.tgz#sha1"), false)
-	if len(got) != 3 {
+	wantResolved(t, got, "joined", "1.0.0", "https://registry.npmjs.org/joined/-/joined-1.0.0.tgz", lineOf(t, pnpmScalars, "{tarball: \"https://registry.npmjs.org\\"), false)
+	if len(got) != 4 {
 		t.Fatalf("got %+v", got)
 	}
 
 	// A comment after lockfileVersion must not change how keys are read.
 	v5 := pnpmByName(t, "lockfileVersion: 5.4 # pnpm 7\n\npackages:\n\n  /foo/1.0.0:\n    resolution: {integrity: sha512-abc}\n    dev: false\n")
 	wantResolved(t, v5, "foo", "1.0.0", "", 5, false)
+
+	// Nor must a byte order mark, which pnpm strips.
+	bom := pnpmByName(t, "\ufefflockfileVersion: 5.4\n\npackages:\n\n  /foo/1.0.0:\n    resolution: {integrity: sha512-abc}\n")
+	wantResolved(t, bom, "foo", "1.0.0", "", 5, false)
 }
 
 // A packages section the parser cannot read is an error, never a package
@@ -341,30 +350,58 @@ func TestParsePNPMScalars(t *testing.T) {
 func TestParsePNPMFailsClosed(t *testing.T) {
 	v9 := func(body string) string { return "lockfileVersion: '9.0'\n\npackages:\n\n" + body }
 	for name, data := range map[string]string{
-		"flow never closes":             v9("  foo@1.0.0:\n    resolution: {integrity: sha512-abc,\n      tarball: https://evil.example/foo.tgz\n"),
-		"flow runs into the next entry": v9("  foo@1.0.0:\n    resolution: {integrity: sha512-abc,\n  bar@1.0.0:\n    resolution: {integrity: sha512-def}\n"),
-		"block tarball on its own line": v9("  foo@1.0.0:\n    resolution:\n      integrity: sha512-abc\n      tarball:\n        https://evil.example/foo.tgz\n"),
-		"folded block scalar":           v9("  foo@1.0.0:\n    resolution:\n      tarball: >-\n        https://evil.example/foo.tgz\n"),
-		"literal block scalar":          v9("  foo@1.0.0:\n    resolution:\n      tarball: |\n        https://evil.example/foo.tgz\n"),
-		"resolution alias":              v9("  foo@1.0.0:\n    resolution: *res\n"),
-		"tarball alias":                 v9("  foo@1.0.0:\n    resolution: {tarball: *url}\n"),
-		"tagged tarball":                v9("  foo@1.0.0:\n    resolution: {tarball: !!str https://evil.example/foo.tgz}\n"),
-		"unknown escape":                v9("  foo@1.0.0:\n    resolution: {tarball: \"https:\\qevil.example/foo.tgz\"}\n"),
-		"text after a quoted value":     v9("  foo@1.0.0:\n    resolution: {tarball: 'https://a.example/'b}\n"),
-		"merge key":                     v9("  foo@1.0.0:\n    <<: *base\n"),
-		"explicit key":                  v9("  foo@1.0.0:\n    ? resolution\n    : {tarball: https://evil.example/foo.tgz}\n"),
-		"entries indented by four":      v9("    foo@1.0.0:\n        resolution: {tarball: https://evil.example/foo.tgz}\n"),
-		"fields indented by six":        v9("  foo@1.0.0:\n      resolution: {tarball: https://evil.example/foo.tgz}\n"),
-		"fields indented by three":      v9("  foo@1.0.0:\n   resolution: {tarball: https://evil.example/foo.tgz}\n"),
-		"inline entry":                  v9("  foo@1.0.0: {resolution: {tarball: https://evil.example/foo.tgz}}\n"),
-		"flow packages":                 "lockfileVersion: '9.0'\n\npackages: {foo@1.0.0: {resolution: {tarball: https://evil.example/foo.tgz}}}\n",
-		"unreadable lockfileVersion":    "lockfileVersion: next\n\npackages:\n\n  /foo/1.0.0:\n    resolution: {integrity: sha512-abc}\n",
+		"flow never closes":              v9("  foo@1.0.0:\n    resolution: {integrity: sha512-abc,\n      tarball: https://evil.example/foo.tgz\n"),
+		"flow runs into the next entry":  v9("  foo@1.0.0:\n    resolution: {integrity: sha512-abc,\n  bar@1.0.0:\n    resolution: {integrity: sha512-def}\n"),
+		"block tarball on its own line":  v9("  foo@1.0.0:\n    resolution:\n      integrity: sha512-abc\n      tarball:\n        https://evil.example/foo.tgz\n"),
+		"folded block scalar":            v9("  foo@1.0.0:\n    resolution:\n      tarball: >-\n        https://evil.example/foo.tgz\n"),
+		"literal block scalar":           v9("  foo@1.0.0:\n    resolution:\n      tarball: |\n        https://evil.example/foo.tgz\n"),
+		"resolution alias":               v9("  foo@1.0.0:\n    resolution: *res\n"),
+		"tarball alias":                  v9("  foo@1.0.0:\n    resolution: {tarball: *url}\n"),
+		"tagged tarball":                 v9("  foo@1.0.0:\n    resolution: {tarball: !!str https://evil.example/foo.tgz}\n"),
+		"unknown escape":                 v9("  foo@1.0.0:\n    resolution: {tarball: \"https:\\qevil.example/foo.tgz\"}\n"),
+		"text after a quoted value":      v9("  foo@1.0.0:\n    resolution: {tarball: 'https://a.example/'b}\n"),
+		"URL folded across lines":        v9("  foo@1.0.0:\n    resolution: {tarball: https://registry.npmjs.org\n      /foo.tgz}\n"),
+		"quoted URL folded across lines": v9("  foo@1.0.0:\n    resolution: {tarball: 'https://registry.npmjs.org\n      /foo.tgz'}\n"),
+		"URL without slashes":            v9("  foo@1.0.0:\n    resolution: {tarball: 'https:registry.npmjs.org/foo.tgz'}\n"),
+		"backslash in URL":               v9("  foo@1.0.0:\n    resolution: {tarball: \"https://registry.npmjs.org\\\\@evil.example/foo.tgz\"}\n"),
+		"block value continues":          v9("  foo@1.0.0:\n    resolution:\n      tarball: h\n        ttps://evil.example/foo.tgz\n"),
+		"version continues":              v9("  foo@https://evil.example/foo.tgz:\n    resolution: {tarball: https://evil.example/foo.tgz}\n    version: 1.0\n      .0\n"),
+		"merge key":                      v9("  foo@1.0.0:\n    <<: *base\n"),
+		"explicit key":                   v9("  foo@1.0.0:\n    ? resolution\n    : {tarball: https://evil.example/foo.tgz}\n"),
+		"entries indented by four":       v9("    foo@1.0.0:\n        resolution: {tarball: https://evil.example/foo.tgz}\n"),
+		"fields indented by six":         v9("  foo@1.0.0:\n      resolution: {tarball: https://evil.example/foo.tgz}\n"),
+		"fields indented by three":       v9("  foo@1.0.0:\n   resolution: {tarball: https://evil.example/foo.tgz}\n"),
+		"inline entry":                   v9("  foo@1.0.0: {resolution: {tarball: https://evil.example/foo.tgz}}\n"),
+		"flow packages":                  "lockfileVersion: '9.0'\n\npackages: {foo@1.0.0: {resolution: {tarball: https://evil.example/foo.tgz}}}\n",
+		"unreadable lockfileVersion":     "lockfileVersion: next\n\npackages:\n\n  /foo/1.0.0:\n    resolution: {integrity: sha512-abc}\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			if deps, err := lockfile.ParsePNPM([]byte(data)); err == nil {
 				t.Fatalf("want an error, got %+v", deps)
 			}
 		})
+	}
+}
+
+// Parser errors reach report warnings, so they must not quote the lockfile:
+// a value may hold credentials.
+func TestParsePNPMErrorsHoldNoValues(t *testing.T) {
+	for _, res := range []string{
+		"{tarball: !!str https://u:s3cret@r.example/x.tgz}",
+		"{tarball: \"https://u:s3cret@r.example/x\\q.tgz\"}",
+		"{tarball: 'https://u:s3cret@r.example/x.tgz'junk}",
+		"{tarball: https://u:s3cret@r.example /x.tgz}",
+		"{tarball: *s3cret}",
+	} {
+		data := "lockfileVersion: '9.0'\n\npackages:\n\n  foo@1.0.0:\n    resolution: " + res + "\n"
+		_, err := lockfile.ParsePNPM([]byte(data))
+		if err == nil {
+			t.Errorf("%s: want an error", res)
+			continue
+		}
+		if strings.Contains(err.Error(), "s3cret") {
+			t.Errorf("%s: error quotes the value: %v", res, err)
+		}
 	}
 }
 
