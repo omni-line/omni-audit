@@ -82,7 +82,13 @@ runs:
           echo "::error::checksum mismatch for $archive"
           exit 2
         fi
-        if [ "$ext" = zip ]; then unzip -oq "$archive"; else tar xzf "$archive"; fi
+        if [ "$ext" = zip ]; then
+          # Windows images may ship without unzip; Windows PowerShell is always there.
+          powershell -NoProfile -NonInteractive -Command \
+            "\$ProgressPreference = 'SilentlyContinue'; Expand-Archive -Force -LiteralPath '$archive' -DestinationPath ."
+        else
+          tar xzf "$archive"
+        fi
         echo "bin=$dir/$exe" >> "$GITHUB_OUTPUT"
         "$dir/$exe" --version
 

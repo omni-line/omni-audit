@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- The GitHub Action no longer needs `unzip` on Windows runners. Newer `windows-latest` images ship without it, so the install step failed with `unzip: command not found`; the release zip is now extracted with Windows PowerShell
+
 ## [0.12.1] — 2026-12-08
 
 ### Changed
