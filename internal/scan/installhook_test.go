@@ -295,6 +295,14 @@ packages:
 
   widget@1.2.3:
     resolution: {integrity: sha512-def}
+
+snapshots:
+
+  local-lib@file:local-lib: {}
+
+  lodash@4.17.21: {}
+
+  widget@1.2.3: {}
 `)
 	store := filepath.Join(root, "node_modules", ".pnpm")
 	mustWrite(t, filepath.Join(store, "lodash@4.17.21", "node_modules", "lodash", "package.json"), `{"name":"lodash","version":"4.17.21"}`)

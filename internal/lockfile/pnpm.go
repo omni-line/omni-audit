@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"net/url"
 	"strconv"
 	"strings"
 	"unicode"
@@ -12,20 +13,39 @@ import (
 )
 
 // ParsePNPM extracts locked packages from pnpm-lock.yaml (lockfileVersion
-// 5.x, 6.x, and 9.x). Only the top-level "packages" section is read.
+// 5.x, 6.x, and 9.x). Entries come from the top-level "packages" section; the
+// "snapshots" section is checked, as pnpm 9 and later install from it.
 //
 // pnpm records no URL for a package from the configured registry unless
 // lockfileIncludeTarballUrl is set, so most entries have an empty URL: they
 // still carry an exact version for the malicious-package audit. Tarball and
-// git dependencies keep their URL. Directory (file:) dependencies are marked
-// Local.
+// git dependencies keep their URL, and a runtime (node, deno, bun) yields one
+// entry for each host its variants download from. Directory (file:)
+// dependencies are marked Local.
+//
+// An entry is read as pnpm reads it. The name and version come from the key,
+// and from the name and version fields where the key has none. The resolution
+// type alone picks what is fetched: the tarball with no type, the repo of a
+// git resolution, the url of a binary one. Before 9.x the registry field of a
+// resolution is a URL too: pnpm 7 and earlier download the package from it.
 //
 // The parser reads the layout pnpm writes, including resolution mappings that
-// span lines and quoted, escaped, or commented values. Anything else (other
-// indentation, an inline entry, a resolution that is not a mapping or never
-// closes, a URL on its own line or in a block scalar, anchors, aliases, tags,
-// merge keys, an unreadable lockfileVersion) is an error, so the lockfile is
-// reported instead of leaving a package out of the audit.
+// span lines and quoted, escaped, or commented values. Anything else is an
+// error, so the lockfile is reported instead of leaving a package out of the
+// audit, or auditing another package than the one pnpm installs:
+//
+//   - other indentation, an inline entry, a document that starts on the line
+//     of its "---" marker, anchors, aliases, tags, and merge keys;
+//   - a resolution that is not a mapping or never closes, a URL that is null,
+//     on its own line, in a block scalar, or that pnpm could read as another
+//     host than the audit does, and a resolution type pnpm does not fetch
+//     itself;
+//   - a lockfileVersion that is unreadable or comes after the packages;
+//   - a resolution, name, or version in a snapshot, and 9.x packages with no
+//     snapshots, which pnpm 9 reads as a lockfile written before 9.x;
+//   - a name or version that contradicts the key, a key that versions of pnpm
+//     split in different ways, and a registry package whose name or version
+//     would change the URL pnpm downloads it from.
 func ParsePNPM(data []byte) ([]Resolved, error) {
 	// pnpm strips a byte order mark; left in, it would hide lockfileVersion.
 	data = bytes.TrimPrefix(data, []byte("\xef\xbb\xbf"))
@@ -44,13 +64,21 @@ func ParsePNPM(data []byte) ([]Resolved, error) {
 		major  = 9
 		lineNo int
 
-		inPackages bool
-		inEntry    bool
+		section    int  // pnpmPackages or pnpmSnapshots inside one, else 0
+		sections   bool // the document has had a packages or snapshots section
+		pkgLine    int  // line of the first packages entry of the document
+		snapshots  bool // the document has snapshots, or an empty mapping of them
+		inEntry    bool // packages: an entry is open
 		inFields   bool // the entry has had a field line
 		inResBlock bool
 		resIndent  int  // indentation of the block resolution's fields
+		inVariants bool // deeper lines are the variants of the block resolution
+		nested     bool // deeper lines are a resolution value that is not read
 		inScalar   bool // the last field was name or version
 		e          pnpmEntry
+
+		snapEntry  bool // snapshots: an entry is open
+		snapFields bool // the snapshot has had a field line
 
 		flow     string // a resolution flow mapping still open
 		flowLine int
@@ -62,19 +90,32 @@ func ParsePNPM(data []byte) ([]Resolved, error) {
 			return nil
 		}
 		inEntry, inFields, inResBlock = false, false, false
-		r, ok := e.resolved(major)
-		if !ok {
-			// pnpm still reads the entry; its resolution must not go unseen.
-			return pnpmErr(e.keyLine, "package entry without a name")
+		rs, err := e.resolved(major)
+		if err != nil {
+			return err
 		}
-		// A file: dependency and a registry package may share name and
-		// version: keep both, or the registry one skips the audit.
-		k := r.Name + "@" + r.Version + "\x00" + r.URL + "\x00" + strconv.FormatBool(r.Local)
-		if _, dup := seen[k]; dup {
-			return nil
+		for _, r := range rs {
+			// A file: dependency and a registry package may share name and
+			// version: keep both, or the registry one skips the audit.
+			k := r.Name + "@" + r.Version + "\x00" + r.URL + "\x00" + strconv.FormatBool(r.Local)
+			if _, dup := seen[k]; dup {
+				continue
+			}
+			seen[k] = struct{}{}
+			out = append(out, r)
 		}
-		seen[k] = struct{}{}
-		out = append(out, r)
+		return nil
+	}
+
+	// endDocument checks what only shows once a document has been read.
+	endDocument := func() error {
+		// pnpm 9 reads a lockfile with no snapshots as one written before
+		// 9.x, after rewriting its keys: the packages audited would not be
+		// the ones it installs. pnpm writes a snapshot for every package.
+		if major >= 9 && pkgLine != 0 && !snapshots {
+			return pnpmErr(pkgLine, "packages without snapshots")
+		}
+		sections, pkgLine, snapshots = false, 0, false
 		return nil
 	}
 
@@ -123,7 +164,7 @@ func ParsePNPM(data []byte) ([]Resolved, error) {
 		// fields, entries, or lockfileVersion. pnpm writes each value on one
 		// line, so refuse one left open (a resolution is read in full).
 		v := pnpmLineValue(trimmed)
-		resolution := inPackages && inEntry && indent == 4 && pnpmIsResolution(trimmed)
+		resolution := section == pnpmPackages && inEntry && indent == 4 && pnpmIsResolution(trimmed)
 		open, err := pnpmValueOpen(v)
 		if err != nil {
 			return nil, pnpmErr(lineNo, err.Error())
@@ -139,8 +180,16 @@ func ParsePNPM(data []byte) ([]Resolved, error) {
 			if err := flush(); err != nil {
 				return nil, err
 			}
-			inPackages = false
-			if trimmed == "---" {
+			section, snapEntry, snapFields = 0, false, false
+			if trimmed == "---" || strings.HasPrefix(trimmed, "--- ") || strings.HasPrefix(trimmed, "---\t") {
+				// A document start. YAML lets the document begin on the same
+				// line, where its keys would go unread; pnpm writes nothing there.
+				if rest := pnpmTrim(trimmed[3:]); rest != "" && rest[0] != '#' {
+					return nil, pnpmErr(lineNo, "unsupported document start")
+				}
+				if err := endDocument(); err != nil {
+					return nil, err
+				}
 				continue
 			}
 			key, val, err := pnpmKeyValue(trimmed)
@@ -154,16 +203,55 @@ func ParsePNPM(data []byte) ([]Resolved, error) {
 				if !ok {
 					return nil, pnpmErr(lineNo, "unreadable lockfileVersion")
 				}
-				major = m
-			case "packages":
-				if val != "" && val != "{}" && !strings.HasPrefix(val, "#") {
-					return nil, pnpmErr(lineNo, "packages is not a block mapping")
+				// pnpm writes it first. After the packages, they would have
+				// been read as another version's.
+				if sections {
+					return nil, pnpmErr(lineNo, "lockfileVersion after the packages")
 				}
-				inPackages = true
+				major = m
+			case "packages", "snapshots":
+				if val != "" && val != "{}" && !strings.HasPrefix(val, "#") {
+					return nil, pnpmErr(lineNo, key+" is not a block mapping")
+				}
+				section, sections = pnpmPackages, true
+				if key == "snapshots" {
+					// An empty mapping is not a missing section.
+					section, snapshots = pnpmSnapshots, snapshots || val == "{}"
+				}
 			}
 			continue
 		}
-		if !inPackages {
+		if section == 0 {
+			continue
+		}
+		if section == pnpmSnapshots {
+			// pnpm 9 and later install each snapshot, merged with the packages
+			// entry it names. A resolution, name, or version here would stand
+			// in for the audited one, and pnpm writes none.
+			switch {
+			case indent == 2:
+				key, inline, err := pnpmEntryKey(trimmed)
+				if err != nil || key == "<<" || (inline != "" && inline != "{}" && !strings.HasPrefix(inline, "#")) {
+					return nil, pnpmErr(lineNo, "unsupported snapshots entry")
+				}
+				snapEntry, snapFields, snapshots = true, false, true
+			case indent == 4 && snapEntry:
+				snapFields = true
+				if trimmed == "-" || strings.HasPrefix(trimmed, "- ") {
+					continue // a sequence item of the previous field
+				}
+				key, _, err := pnpmKeyValue(trimmed)
+				if err != nil {
+					return nil, pnpmErr(lineNo, err.Error())
+				}
+				switch key {
+				case "resolution", "name", "version":
+					return nil, pnpmErr(lineNo, "snapshots entry holds a "+key)
+				}
+			case indent >= 6 && snapFields:
+			default:
+				return nil, pnpmErr(lineNo, "unexpected indentation in snapshots")
+			}
 			continue
 		}
 
@@ -178,8 +266,12 @@ func ParsePNPM(data []byte) ([]Resolved, error) {
 			}
 			inEntry = true
 			e = pnpmEntry{key: key, keyLine: lineNo}
+			if pkgLine == 0 {
+				pkgLine = lineNo
+			}
 		case indent == 4 && inEntry:
 			inFields, inResBlock, resIndent, inScalar = true, false, 0, false
+			inVariants, nested = false, false
 			if trimmed == "-" || strings.HasPrefix(trimmed, "- ") {
 				continue // a sequence item of the previous field
 			}
@@ -210,10 +302,13 @@ func ParsePNPM(data []byte) ([]Resolved, error) {
 				if err != nil {
 					return nil, pnpmErr(lineNo, key+": "+err.Error())
 				}
+				if pnpmNull(val, v) {
+					v = "" // to pnpm the field is not there
+				}
 				if key == "name" {
-					e.name = v
+					e.name, e.nameAt = v, lineNo
 				} else {
-					e.version = v
+					e.version, e.versionAt = v, lineNo
 				}
 			}
 		case indent >= 6 && inFields:
@@ -228,12 +323,29 @@ func ParsePNPM(data []byte) ([]Resolved, error) {
 			if resIndent == 0 {
 				resIndent = indent
 			}
+			if indent > resIndent && inVariants {
+				if err := e.setVariantLine(trimmed, lineNo); err != nil {
+					return nil, err
+				}
+				continue
+			}
+			if indent > resIndent && nested {
+				continue
+			}
 			if indent != resIndent {
 				return nil, pnpmErr(lineNo, "resolution value continues on the next line")
 			}
 			key, val, err := pnpmKeyValue(trimmed)
 			if err != nil {
 				return nil, pnpmErr(lineNo, err.Error())
+			}
+			// A field with no value on its line holds the deeper lines below:
+			// the variants, or a mapping such as bin that is not read.
+			empty := val == "" || strings.HasPrefix(val, "#")
+			inVariants = empty && key == "variants"
+			nested = empty && !pnpmResolutionKey(key)
+			if inVariants {
+				continue
 			}
 			if err := e.setResolution(key, val, lineNo); err != nil {
 				return nil, err
@@ -251,6 +363,9 @@ func ParsePNPM(data []byte) ([]Resolved, error) {
 	if err := flush(); err != nil {
 		return nil, err
 	}
+	if err := endDocument(); err != nil {
+		return nil, err
+	}
 	return out, nil
 }
 
@@ -260,8 +375,20 @@ const (
 	pnpmMaxFlowBytes = 16 << 10
 )
 
+// Sections of the lockfile that are read.
+const (
+	pnpmPackages = iota + 1
+	pnpmSnapshots
+)
+
 func pnpmErr(line int, msg string) error {
 	return fmt.Errorf("line %d: %s", line, msg)
+}
+
+// pnpmURL is a resolution URL and the line it is on.
+type pnpmURL struct {
+	val  string
+	line int
 }
 
 // pnpmEntry collects the fields of one package entry.
@@ -269,47 +396,161 @@ type pnpmEntry struct {
 	key       string
 	keyLine   int
 	name      string
+	nameAt    int
 	version   string
-	tarball   string
-	repo      string
+	versionAt int
 	resType   string
-	directory bool
 	resLine   int
-	tarballAt int
+	tarball   pnpmURL
+	registry  pnpmURL // the registry pnpm before 8 fetches the package from
+	repo      string
+	url       pnpmURL   // of a binary resolution
+	variants  []pnpmURL // every URL in the variants of a variations resolution
+}
+
+// pnpmResolutionKey reports whether a resolution field is read. The others
+// (integrity, commit, path, directory, bin) do not change what is fetched.
+func pnpmResolutionKey(key string) bool {
+	switch key {
+	case "tarball", "registry", "repo", "url", "type", "variants":
+		return true
+	}
+	return false
 }
 
 // setResolution records one resolution field. key is decoded; raw is the value
 // as written.
 func (e *pnpmEntry) setResolution(key, raw string, line int) error {
-	switch key {
-	case "tarball", "repo", "type", "directory":
-	default:
-		return nil // integrity, commit, path: not part of the source audit
+	if !pnpmResolutionKey(key) {
+		return nil
+	}
+	if key == "variants" {
+		return e.setVariant(key, raw, line)
 	}
 	val, err := pnpmScalar(raw)
 	if err != nil {
 		return pnpmErr(line, "resolution "+key+": "+err.Error())
 	}
 	switch key {
-	case "tarball", "repo":
-		// The URL on a line of its own would go unread: refuse it.
-		if val == "" {
-			return pnpmErr(line, "resolution "+key+" has no value on its line")
-		}
-		if !pnpmURLReadable(val) {
-			return pnpmErr(line, "resolution "+key+" is not a URL the audit can read")
-		}
-		if key == "repo" {
-			e.repo = val
-			return nil
-		}
-		e.tarball, e.tarballAt = val, line
 	case "type":
 		e.resType = val
-	case "directory":
-		e.directory = true
+		return nil
+	case "registry":
+		// Checked once the lockfile version and the tarball are known.
+		if !pnpmNull(raw, val) {
+			e.registry = pnpmURL{val, line}
+		}
+		return nil
+	}
+	if pnpmNull(raw, val) {
+		// To pnpm the field is not there: a null tarball is a package from
+		// the registry, not one at the path "~". pnpm writes none.
+		return pnpmErr(line, "resolution "+key+" is null")
+	}
+	if err := pnpmCheckURL(key, val, line); err != nil {
+		return err
+	}
+	switch key {
+	case "tarball":
+		e.tarball = pnpmURL{val, line}
+	case "repo":
+		e.repo = val
+	case "url":
+		e.url = pnpmURL{val, line}
 	}
 	return nil
+}
+
+// setVariantLine reads one line of the variants of a block resolution.
+func (e *pnpmEntry) setVariantLine(t string, line int) error {
+	for t == "-" || strings.HasPrefix(t, "- ") || strings.HasPrefix(t, "-\t") {
+		t = pnpmTrim(t[1:])
+	}
+	if t == "" || t[0] == '#' {
+		return nil
+	}
+	if strings.IndexByte("{[&*!", t[0]) >= 0 {
+		return e.setVariant("", t, line)
+	}
+	key, val, err := pnpmKeyValue(t)
+	if err != nil {
+		return pnpmErr(line, "variants: "+err.Error())
+	}
+	return e.setVariant(key, val, line)
+}
+
+// setVariant reads one field of the variants of a variations resolution, at
+// any depth. pnpm fetches the url, tarball, or repo of the variant that
+// matches the platform, so every one of them is kept. key is decoded; raw is
+// the value as written.
+func (e *pnpmEntry) setVariant(key, raw string, line int) error {
+	if raw != "" && strings.IndexByte("&*!", raw[0]) >= 0 {
+		// An alias could bring in a resolution written anywhere in the file.
+		return pnpmErr(line, "unsupported "+pnpmIndicator(raw)+" in variants")
+	}
+	if raw == "" || (raw[0] != '{' && raw[0] != '[') {
+		return e.addVariant(key, raw, line)
+	}
+	pairs, closed, err := pnpmFlowMap(raw)
+	if err != nil || !closed {
+		return pnpmErr(line, "unsupported variants")
+	}
+	for _, p := range pairs {
+		at := line + strings.Count(raw[:p.off], "\n")
+		k, err := pnpmScalar(p.key)
+		if err != nil || k == "" || k == "<<" {
+			return pnpmErr(at, "unsupported key in variants")
+		}
+		if err := e.addVariant(k, p.val, at); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// addVariant keeps the value of a variants field that holds a URL.
+func (e *pnpmEntry) addVariant(key, raw string, line int) error {
+	switch key {
+	case "url", "tarball", "repo":
+	default:
+		return nil
+	}
+	val, err := pnpmScalar(raw)
+	if err != nil {
+		return pnpmErr(line, "variants "+key+": "+err.Error())
+	}
+	if pnpmNull(raw, val) {
+		return pnpmErr(line, "resolution "+key+" is null")
+	}
+	if err := pnpmCheckURL(key, val, line); err != nil {
+		return err
+	}
+	e.variants = append(e.variants, pnpmURL{val, line})
+	return nil
+}
+
+// pnpmCheckURL refuses a resolution URL the source audit would not read as
+// pnpm does.
+func pnpmCheckURL(key, val string, line int) error {
+	// The URL on a line of its own would go unread: refuse it.
+	if val == "" {
+		return pnpmErr(line, "resolution "+key+" has no value on its line")
+	}
+	if !pnpmURLReadable(key, val) {
+		return pnpmErr(line, "resolution "+key+" is not a URL the audit can read")
+	}
+	return nil
+}
+
+// pnpmRegistryURL reports whether v is an http(s) registry URL whose host the
+// source audit reads as pnpm does. pnpm appends the package path to it, so
+// "http:host" would reach a host too: only "http(s)://host…" is accepted.
+func pnpmRegistryURL(v string) bool {
+	switch pnpmScheme(v) {
+	case "http", "https":
+		return pnpmURLReadable("registry", v)
+	}
+	return false
 }
 
 // setFlow applies a resolution flow mapping that starts on line and may span
@@ -323,10 +564,16 @@ func (e *pnpmEntry) setFlow(text string, line int) (open bool, err error) {
 		return true, nil
 	}
 	for _, p := range pairs {
+		if p.depth > 1 {
+			continue // part of the value of a pair above
+		}
 		at := line + strings.Count(text[:p.off], "\n")
 		key, err := pnpmScalar(p.key)
 		if err != nil || key == "" || key == "<<" {
 			return false, pnpmErr(at, "unsupported resolution key")
+		}
+		if key == "variants" {
+			at = line + strings.Count(text[:p.valOff], "\n")
 		}
 		if err := e.setResolution(key, p.val, at); err != nil {
 			return false, err
@@ -335,80 +582,287 @@ func (e *pnpmEntry) setFlow(text string, line int) (open bool, err error) {
 	return false, nil
 }
 
-// resolved turns the entry into a Resolved, or ok=false when no package name
-// can be recovered.
-func (e *pnpmEntry) resolved(major int) (Resolved, bool) {
-	keyName, keyVersion := pnpmKeyNameVersion(e.key, major)
-	name := e.name
-	if name == "" {
-		name = keyName
-	}
-	version := e.version
-	if version == "" {
-		version = keyVersion
-	}
-	if name == "" {
-		return Resolved{}, false
+// resolved turns the entry into what pnpm installs from it.
+func (e *pnpmEntry) resolved(major int) ([]Resolved, error) {
+	name, version, err := e.identity(major)
+	if err != nil {
+		return nil, err
 	}
 	r := Resolved{Name: name, Version: version, Line: e.keyLine}
-	// pnpm picks the fetcher by type, and with none it fetches the tarball,
-	// even next to a directory: an entry with a URL is never local.
-	switch {
-	case e.resType == "git" && e.repo != "":
-		r.URL = e.repo
-		r.Line = e.resLine
-	case e.tarball != "":
-		r.URL = e.tarball
-		r.Line = e.tarballAt
-	case e.directory || e.resType == "directory":
+	// pnpm picks the fetcher by type alone and ignores the fields of any
+	// other. With no type it fetches the tarball, or the package from the
+	// configured registry: a directory field alone does not make it local.
+	switch e.resType {
+	case "":
+		if e.tarball.val != "" {
+			r.URL, r.Line = e.tarball.val, e.tarball.line
+		}
+		// pnpm before 8 downloads from the registry field when the entry has
+		// one: the package by name and version, or the tarball when it is a
+		// path. Later versions ignore the field, and none reads it in a 9.x
+		// lockfile.
+		if major < 9 && e.registry.val != "" && pnpmScheme(e.tarball.val) == "" {
+			if !pnpmRegistryURL(e.registry.val) {
+				return nil, pnpmErr(e.registry.line, "resolution registry is not a URL the audit can read")
+			}
+			r.URL, r.Line = e.registry.val, e.registry.line
+		}
+	case "git":
+		if e.repo != "" {
+			r.URL, r.Line = e.repo, e.resLine
+		}
+	case "directory":
 		r.Local = true
+	case "binary":
+		if e.url.val == "" {
+			return nil, pnpmErr(e.resLine, "binary resolution without a url")
+		}
+		r.URL, r.Line = e.url.val, e.url.line
+	case "variations":
+		if len(e.variants) == 0 {
+			return nil, pnpmErr(e.resLine, "variations resolution without a url")
+		}
+		// A runtime lists a URL for each platform, most of them on one host:
+		// one entry for each host is enough for the source audit.
+		var out []Resolved
+		seen := map[string]struct{}{}
+		for _, u := range e.variants {
+			k, ok := Host(u.val)
+			if !ok {
+				k = "\x00" + u.val // not a registry URL: keep each one
+			}
+			if _, dup := seen[k]; dup {
+				continue
+			}
+			seen[k] = struct{}{}
+			v := r
+			v.URL, v.Line = u.val, u.line
+			out = append(out, v)
+		}
+		return out, nil
+	default:
+		// A custom resolution is fetched by the project's own pnpmfile.
+		return nil, pnpmErr(e.resLine, "unsupported resolution type")
 	}
-	return r, true
+	return []Resolved{r}, nil
 }
 
-// pnpmKeyNameVersion splits a packages key into name and version.
+// identity returns the name and version pnpm installs the entry under. They
+// come from the key; the name and version fields stand in where the key has
+// none (keys of non-registry packages before 9.x, URL and git versions).
+// pnpm writes no field the key already answers, and its versions disagree on
+// which of the two wins, so a field that contradicts the key is an error.
+func (e *pnpmEntry) identity(major int) (name, version string, err error) {
+	name, version = pnpmKeyNameVersion(e.key, major)
+	// With no type and no tarball, pnpm downloads the package from the
+	// configured registry, at a URL built from the name and version.
+	registry := e.resType == "" && e.tarball.val == ""
+	if major < 9 {
+		hostKey := !strings.HasPrefix(e.key, "/")
+		switch {
+		case hostKey && registry, !hostKey && name == "":
+			// A key with a host ("github.com/…", "file:…") on a registry
+			// package, or a registry key pnpm cannot split: pnpm 8 and 9
+			// build different registry URLs from these, when they build one.
+			return "", "", pnpmErr(e.keyLine, "unsupported package key")
+		case hostKey && e.name != "":
+			// An entry fetched another way goes by its fields.
+			return e.name, e.version, nil
+		}
+	}
+	switch {
+	case name == "":
+		name = e.name
+	case e.name != "" && e.name != name:
+		return "", "", pnpmErr(e.nameAt, "name does not match the package key")
+	}
+	switch {
+	case version == "":
+		version = e.version
+	case e.version != "" && e.version != version:
+		return "", "", pnpmErr(e.versionAt, "version does not match the package key")
+	}
+	if name == "" {
+		// pnpm still reads the entry; its resolution must not go unseen.
+		return "", "", pnpmErr(e.keyLine, "package entry without a name")
+	}
+	if registry {
+		// pnpm writes the name and version into the registry URL as they are,
+		// where a slash, "..", "?", "%", or a tab would name another package.
+		if !pnpmRegistryName(name) {
+			return "", "", pnpmErr(e.keyLine, "package name is not a registry name")
+		}
+		if !pnpmRegistryVersion(version) {
+			return "", "", pnpmErr(e.keyLine, "package version is not a registry version")
+		}
+		// The tarball of "1.2.3+build" is the one of "1.2.3".
+		if i := strings.IndexByte(version, '+'); i >= 0 {
+			version = version[:i]
+		}
+	}
+	return name, version, nil
+}
+
+// pnpmRegistryName reports whether name is an npm package name: an optional
+// "@scope/" and a name, each of URL-safe characters and not a dot segment.
+func pnpmRegistryName(name string) bool {
+	if strings.HasPrefix(name, "@") {
+		scope, rest, ok := strings.Cut(name[1:], "/")
+		if !ok || !pnpmNamePart(scope) {
+			return false
+		}
+		name = rest
+	}
+	return pnpmNamePart(name)
+}
+
+func pnpmNamePart(s string) bool {
+	if s == "" || s == "." || s == ".." {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if !pnpmAlnum(s[i]) && strings.IndexByte("-_.!~*'()", s[i]) < 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// pnpmRegistryVersion reports whether a version holds only the characters of
+// a semantic version. An empty one is a version the lockfile does not state.
+func pnpmRegistryVersion(v string) bool {
+	for i := 0; i < len(v); i++ {
+		if !pnpmAlnum(v[i]) && strings.IndexByte(".-+", v[i]) < 0 {
+			return false
+		}
+	}
+	return true
+}
+
+func pnpmAlnum(c byte) bool {
+	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
+}
+
+// pnpmKeyNameVersion splits a packages key into the name and version pnpm
+// reads from it.
 //
 //	9.x  "@scope/name@1.2.3", "name@1.2.3(peer@1.0.0)", "name@https://…"
 //	6.x  "/@scope/name@1.2.3(peer@1.0.0)"
 //	5.x  "/@scope/name/1.2.3_peer@1.0.0"
 //
-// Keys of non-registry packages before 9.x ("github.com/…", "file:…") carry
-// no name; those entries have name and version fields instead. A version that
-// is a URL or a path is dropped.
+// In 9.x a version that is a URL or a path is dropped. Before 9.x pnpm reads
+// a key as host/name/version, the host of a registry key being empty: a key
+// of another kind ("github.com/…", "file:…") yields a name and version only
+// when a version follows its second part, and those entries have name and
+// version fields instead.
 func pnpmKeyNameVersion(key string, major int) (name, version string) {
-	registry := strings.HasPrefix(key, "/")
-	if !registry && major < 9 {
-		return "", ""
-	}
-	key = strings.TrimPrefix(key, "/")
-	if registry && major < 6 {
-		i := strings.LastIndex(key, "/")
-		if i <= 0 {
+	if major >= 9 {
+		if key == "" {
 			return "", ""
 		}
-		name, version = key[:i], key[i+1:]
-		if j := strings.IndexByte(version, '_'); j >= 0 {
+		// Search after the first byte so a scope's '@' is not taken as the version.
+		at := strings.IndexByte(key[1:], '@')
+		if at < 0 {
+			return "", ""
+		}
+		at++
+		name, version = key[:at], key[at+1:]
+		if j := strings.IndexByte(version, '('); j >= 0 {
 			version = version[:j]
+		}
+		if strings.ContainsAny(version, ":/") {
+			version = ""
 		}
 		return name, version
 	}
-	if key == "" {
+	if major >= 6 {
+		key = pnpmKeyV6ToV5(key)
+	}
+	parts := strings.Split(key, "/")[1:] // without the host
+	if len(parts) == 0 {
 		return "", ""
 	}
-	// Search after the first byte so a scope's '@' is not taken as the version.
-	at := strings.IndexByte(key[1:], '@')
-	if at < 0 {
+	name, parts = parts[0], parts[1:]
+	if strings.HasPrefix(name, "@") && len(parts) > 0 {
+		name, parts = name+"/"+parts[0], parts[1:]
+	}
+	version = strings.Join(parts, "/")
+	// A peers suffix follows "_" or, since pnpm 8, "(".
+	if i := strings.IndexAny(version, "_("); i >= 0 {
+		version = version[:i]
+	}
+	if !pnpmSemver(version) {
 		return "", ""
-	}
-	at++
-	name, version = key[:at], key[at+1:]
-	if j := strings.IndexByte(version, '('); j >= 0 {
-		version = version[:j]
-	}
-	if strings.ContainsAny(version, ":/") {
-		version = ""
 	}
 	return name, version
+}
+
+// pnpmKeyV6ToV5 turns a 6.x key into the 5.x form pnpm 8 parses it in: the
+// "@" before the version becomes a "/".
+func pnpmKeyV6ToV5(key string) string {
+	if len(key) < 3 || !strings.Contains(key[2:], "@") || strings.HasPrefix(key, "file:") {
+		return key
+	}
+	from := 1
+	if i := strings.Index(key, "/@"); i >= 0 {
+		from = i + 2
+	}
+	at := strings.IndexByte(key[from:], '@')
+	if at >= 0 {
+		at += from
+	}
+	if strings.Contains(key, "(") && at > pnpmPeersIndex(key) {
+		return key
+	}
+	if at < 0 {
+		return "/" + key
+	}
+	return key[:at] + "/" + key[at+1:]
+}
+
+// pnpmPeersIndex returns where the peers suffix of a key starts (the run of
+// "(…)" groups it ends with), or -1.
+func pnpmPeersIndex(key string) int {
+	if !strings.HasSuffix(key, ")") {
+		return -1
+	}
+	open := 1
+	for i := len(key) - 2; i >= 0; i-- {
+		switch {
+		case key[i] == '(':
+			open--
+		case key[i] == ')':
+			open++
+		case open == 0:
+			return i + 1
+		}
+	}
+	return -1
+}
+
+// pnpmSemver reports whether pnpm may read v as a version: "1.2.3", with an
+// optional "v", pre-release, and build metadata, and white space around it.
+// It accepts a little more than pnpm does, so no key pnpm splits is missed.
+func pnpmSemver(v string) bool {
+	v = strings.TrimFunc(v, func(r rune) bool { return unicode.IsSpace(r) || r == 0xFEFF })
+	v = strings.TrimPrefix(v, "v")
+	for i := 0; i < 3; i++ {
+		n := 0
+		for n < len(v) && v[n] >= '0' && v[n] <= '9' {
+			n++
+		}
+		if n == 0 || (i < 2 && (n == len(v) || v[n] != '.')) {
+			return false
+		}
+		v = v[n:]
+		if i < 2 {
+			v = v[1:]
+		}
+	}
+	if v == "" {
+		return true
+	}
+	return (v[0] == '-' || v[0] == '+') && pnpmRegistryVersion(v)
 }
 
 // pnpmEntryKey splits a "  key:" line into the decoded key and the inline
@@ -444,19 +898,24 @@ func pnpmKeyValue(line string) (key, val string, err error) {
 	return key, pnpmTrim(val), nil
 }
 
-// pnpmPair is one "key: value" of a flow mapping; off is where the key starts.
+// pnpmPair is one "key: value" of a flow collection. off is where the key
+// starts and valOff where the value does; depth is 1 for the pairs of the
+// outermost collection.
 type pnpmPair struct {
 	key, val string
 	off      int
+	valOff   int
+	depth    int
 }
 
 // pnpmFlowMap parses a flow mapping such as "{integrity: sha512-…, tarball:
-// https://…}", whose lines may be joined with "\n". closed is false when s
-// ends before the closing brace. Commas and braces in quoted scalars or nested
-// collections do not split pairs, and "# comments" are dropped.
+// https://…}", whose lines may be joined with "\n". It returns the pairs of
+// every collection in it, the nested ones before the pair that holds them.
+// closed is false when s ends before the closing brace. Commas and braces in
+// quoted scalars do not split pairs, and "# comments" are dropped.
 func pnpmFlowMap(s string) (pairs []pnpmPair, closed bool, err error) {
 	b := []byte(s)
-	depth, from := 0, 0
+	var from []int // where the current item of each open collection starts
 	var quote byte
 	for i := 0; i < len(b); i++ {
 		c := b[i]
@@ -492,18 +951,18 @@ func pnpmFlowMap(s string) (pairs []pnpmPair, closed bool, err error) {
 			// starts; pnpm writes none of them.
 			return nil, false, errors.New("unsupported " + pnpmIndicator(string(b[i:])) + " in a flow collection")
 		case c == '{' || c == '[':
-			depth++
-			if depth == 1 {
-				from = i + 1
+			from = append(from, i+1)
+		case (c == '}' || c == ']') && len(from) > 0:
+			d := len(from)
+			pairs = pnpmAddPair(pairs, b, from[d-1], i, d)
+			from = from[:d-1]
+			if d == 1 {
+				return pairs, true, nil
 			}
-		case c == '}' || c == ']':
-			depth--
-			if depth == 0 {
-				return pnpmAddPair(pairs, b, from, i), true, nil
-			}
-		case c == ',' && depth == 1:
-			pairs = pnpmAddPair(pairs, b, from, i)
-			from = i + 1
+		case c == ',' && len(from) > 0:
+			d := len(from)
+			pairs = pnpmAddPair(pairs, b, from[d-1], i, d)
+			from[d-1] = i + 1
 		}
 	}
 	return nil, false, nil
@@ -547,9 +1006,13 @@ func pnpmPairSep(part string) int {
 	return -1
 }
 
-// pnpmAddPair appends the "key: value" in b[from:to], both as written.
-func pnpmAddPair(pairs []pnpmPair, b []byte, from, to int) []pnpmPair {
+// pnpmAddPair appends the "key: value" in b[from:to], both as written. An item
+// that is a collection itself has no key: its pairs are added on their own.
+func pnpmAddPair(pairs []pnpmPair, b []byte, from, to, depth int) []pnpmPair {
 	part := string(b[from:to])
+	if lead := strings.TrimLeft(part, " \t\n"); lead != "" && (lead[0] == '{' || lead[0] == '[') {
+		return pairs
+	}
 	sep := pnpmPairSep(part)
 	if sep < 0 {
 		return pairs
@@ -560,9 +1023,11 @@ func pnpmAddPair(pairs []pnpmPair, b []byte, from, to int) []pnpmPair {
 		return pairs
 	}
 	return append(pairs, pnpmPair{
-		key: key,
-		val: pnpmTrim(v),
-		off: from + strings.Index(part, key),
+		key:    key,
+		val:    pnpmTrim(v),
+		off:    from + strings.Index(part, key),
+		valOff: to - len(strings.TrimLeft(v, " \t\n")),
+		depth:  depth,
 	})
 }
 
@@ -576,6 +1041,20 @@ func pnpmMajor(val string) (int, bool) {
 	}
 	n, err := strconv.Atoi(v)
 	return n, err == nil
+}
+
+// pnpmNull reports whether a value is a YAML null, which pnpm reads as a
+// missing field: one of the plain scalars "~", "null", "Null", "NULL". raw
+// is the value as written and val the scalar decoded from it.
+func pnpmNull(raw, val string) bool {
+	if raw = pnpmTrim(raw); raw != "" && (raw[0] == '\'' || raw[0] == '"') {
+		return false
+	}
+	switch val {
+	case "~", "null", "Null", "NULL":
+		return true
+	}
+	return false
 }
 
 // pnpmScalar decodes one YAML scalar: plain, 'single' or "double" quoted,
@@ -853,24 +1332,82 @@ func pnpmIsResolution(line string) bool {
 	return err == nil && key == "resolution"
 }
 
-// pnpmURLReadable reports whether the source audit can read a resolution URL.
-// A web URL that does not parse, or holds whitespace or a backslash (which
-// URL parsers disagree on), would otherwise be skipped without a warning.
-func pnpmURLReadable(v string) bool {
+// pnpmURLReadable reports whether the source audit reads a resolution URL as
+// pnpm does.
+//
+// pnpm resolves a tarball against the registry URL with the WHATWG URL
+// parser: a path stays on the configured registry, but "//host/…" names
+// another host, tabs and line breaks are dropped, white space around the
+// value is trimmed, and a backslash counts as a slash. It fetches a url with
+// the same parser. So only a path, a "file:" tarball, or an http(s) URL with
+// a host that Host reads as pnpm does is accepted: pnpm writes nothing else.
+//
+// git reads a repo itself: only one that looks like a web URL has to parse.
+func pnpmURLReadable(key, v string) bool {
 	lower := strings.ToLower(v)
-	if skippedURL(lower) {
-		return true
-	}
-	if !strings.Contains(lower, "://") && !strings.HasPrefix(lower, "http:") && !strings.HasPrefix(lower, "https:") {
-		return true // a path or git shorthand, not a registry URL
-	}
-	// Host trims spaces and parses what is left: any space, control, or
-	// invisible character would make it read another URL than pnpm does.
-	if strings.IndexFunc(v, func(r rune) bool {
+	// Any space, control, or invisible character, or a backslash (which URL
+	// parsers disagree on), could make Host read another URL than pnpm does.
+	unclear := strings.IndexFunc(v, func(r rune) bool {
 		return r == '\\' || unicode.IsSpace(r) || unicode.IsControl(r) || unicode.Is(unicode.Cf, r)
-	}) >= 0 {
+	}) >= 0
+	if key == "repo" {
+		if skippedURL(lower) {
+			return true
+		}
+		if !strings.Contains(lower, "://") && !strings.HasPrefix(lower, "http:") && !strings.HasPrefix(lower, "https:") {
+			return true // a path or git shorthand, not a web URL
+		}
+		return !unclear && pnpmPlainHost(v)
+	}
+	if strings.HasPrefix(v, "file:") {
+		return true // a local tarball, to pnpm too
+	}
+	if unclear || strings.HasPrefix(v, "//") {
 		return false
 	}
-	_, ok := Host(v)
-	return ok
+	switch pnpmScheme(v) {
+	case "":
+		return true // a path on the configured registry
+	case "http", "https":
+		return pnpmPlainHost(v)
+	}
+	return true // not a scheme pnpm can download from
+}
+
+// pnpmPlainHost reports whether Host reads the host of a URL and it is plain
+// ASCII with no percent-escape. A client maps any other host before it
+// connects (IDNA, percent-decoding) and Host does not, so the two could name
+// different hosts.
+func pnpmPlainHost(v string) bool {
+	if _, ok := Host(v); !ok {
+		return false
+	}
+	u, err := url.Parse(v)
+	if err != nil {
+		return false
+	}
+	for _, r := range u.Hostname() {
+		if r == '%' || r >= utf8.RuneSelf {
+			return false
+		}
+	}
+	return true
+}
+
+// pnpmScheme returns the lowercased URL scheme v starts with, or "" when it
+// starts with none: a letter, then letters, digits, "+", "-", or ".", up to
+// the first ":".
+func pnpmScheme(v string) string {
+	for i := 0; i < len(v); i++ {
+		c := v[i]
+		switch {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z':
+		case i > 0 && (c >= '0' && c <= '9' || c == '+' || c == '-' || c == '.'):
+		case i > 0 && c == ':':
+			return strings.ToLower(v[:i])
+		default:
+			return ""
+		}
+	}
+	return ""
 }

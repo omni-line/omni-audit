@@ -196,6 +196,12 @@ packages:
 
   hijacked@`+tc.version+`:
     resolution: {integrity: sha512-abc}
+
+snapshots:
+
+  evil@file:evil: {}
+
+  hijacked@`+tc.version+`: {}
 `)
 			res, err := scan.Run(context.Background(), root, scan.Options{
 				Ecosystems:  []ecosystem.Ecosystem{ecosystem.NPM(claimed{})},

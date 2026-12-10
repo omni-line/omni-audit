@@ -210,6 +210,12 @@ packages:
 
   lodash@4.17.21:
     resolution: {integrity: sha512-def, tarball: https://registry.npmjs.org/lodash/-/lodash-4.17.21.tgz}
+
+snapshots:
+
+  chalk@5.6.2: {}
+
+  lodash@4.17.21: {}
 `)
 	res, err := scan.Run(context.Background(), root, scan.Options{
 		Ecosystems:  []ecosystem.Ecosystem{ecosystem.NPM(claimed{})},
