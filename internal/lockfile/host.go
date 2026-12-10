@@ -40,6 +40,17 @@ var skipURLPrefixes = []string{
 	"ssh:", "hg+", "bzr+", "svn+",
 }
 
+// skippedURL reports whether a lowercased URL uses a scheme that never goes
+// through a package registry.
+func skippedURL(lower string) bool {
+	for _, p := range skipURLPrefixes {
+		if strings.HasPrefix(lower, p) {
+			return true
+		}
+	}
+	return false
+}
+
 // secretQueryKeys are query parameter names commonly used for registry tokens.
 var secretQueryKeys = map[string]struct{}{
 	"token":         {},
@@ -99,10 +110,8 @@ func Host(raw string) (string, bool) {
 		return "", false
 	}
 	lower := strings.ToLower(raw)
-	for _, p := range skipURLPrefixes {
-		if strings.HasPrefix(lower, p) {
-			return "", false
-		}
+	if skippedURL(lower) {
+		return "", false
 	}
 	// Bare paths / relative refs are not registry resolutions.
 	if !strings.Contains(lower, "://") {

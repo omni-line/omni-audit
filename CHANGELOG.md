@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `pnpm-lock.yaml` (lockfileVersion 5.x, 6.x, and 9.x) is read as an npm lockfile. Locked versions feed the malicious-package check, so a declaration such as `"chalk": "catalog:"` is judged by the version pnpm installed instead of being reported as not pinned. Tarball, git, and runtime (node, deno, bun) download URLs are audited for source (`shadow_registry`), and so is the `registry` field of a resolution in lockfiles before 9.x, which pnpm 7 and earlier download from; pnpm records registry URLs only with `lockfileIncludeTarballUrl`, and entries without a URL do not count toward `stats.resolved_packages`. `--installed` compares `node_modules/.pnpm` packages with it. Directory (`file:`) dependencies count as locked and are not checked as registry packages; a registry package with the same name and version is still checked. Each entry is read as pnpm reads it: the name and version come from the key, and the resolution type alone picks what is fetched, so a `directory` field without the type, or a tarball beside it, does not hide a download. Resolution mappings that span lines and quoted, escaped, or commented values are read in full; a lockfile the parser cannot read as pnpm does (an unclosed resolution, a URL that is null, on a line of its own, in a block scalar, or that does not parse, anchors, aliases, or tags, a quoted or flow value left open across lines, an entry without a name, a name or version that contradicts the key or would change the registry URL, a resolution, name, or version in a snapshot, 9.x packages without snapshots, a resolution type pnpm does not fetch itself, other indentation, a `lockfileVersion` that is unreadable or comes after the packages) is reported as a lockfile warning instead of being read in part
+
 ### Fixed
 
 - The GitHub Action no longer needs `unzip` on Windows runners. Newer `windows-latest` images ship without it, so the install step failed with `unzip: command not found`; the release zip is now extracted with Windows PowerShell

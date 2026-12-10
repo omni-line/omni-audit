@@ -195,6 +195,48 @@ content-hash = "abc"
 	}
 }
 
+// pnpm records a URL only for tarball and git dependencies, or for every
+// package with lockfileIncludeTarballUrl. Entries without one are not audited
+// for source and are not counted as resolved.
+func TestRunFlagsShadowRegistryPNPM(t *testing.T) {
+	root := t.TempDir()
+	mustWrite(t, filepath.Join(root, "package.json"), `{"dependencies":{"lodash":"4.17.21","chalk":"^5.4.1"}}`)
+	mustWrite(t, filepath.Join(root, "pnpm-lock.yaml"), `lockfileVersion: '9.0'
+
+packages:
+
+  chalk@5.6.2:
+    resolution: {integrity: sha512-abc}
+
+  lodash@4.17.21:
+    resolution: {integrity: sha512-def, tarball: https://registry.npmjs.org/lodash/-/lodash-4.17.21.tgz}
+
+snapshots:
+
+  chalk@5.6.2: {}
+
+  lodash@4.17.21: {}
+`)
+	res, err := scan.Run(context.Background(), root, scan.Options{
+		Ecosystems:  []ecosystem.Ecosystem{ecosystem.NPM(claimed{})},
+		NoTyposquat: true,
+		NoMalicious: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Stats.Lockfiles != 1 || res.Stats.ResolvedPackages != 1 {
+		t.Fatalf("stats = %+v, want 1 lockfile and 1 resolved package", res.Stats)
+	}
+	if len(res.Findings) != 1 {
+		t.Fatalf("findings = %+v", res.Findings)
+	}
+	f := res.Findings[0]
+	if f.Reason != scan.ReasonShadowRegistry || f.Package != "lodash" || f.Version != "4.17.21" || f.Registry != "registry.npmjs.org" || f.Line != 9 {
+		t.Fatalf("finding = %+v", f)
+	}
+}
+
 func TestRunRedactsLockfileCredentials(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
