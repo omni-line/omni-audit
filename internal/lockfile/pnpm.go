@@ -47,22 +47,28 @@ func ParsePNPM(data []byte) ([]Resolved, error) {
 
 		flow     string // a resolution flow mapping still open
 		flowLine int
+
+		blockIndent = -1 // indentation of the line that opened a block scalar
 	)
-	flush := func() {
+	flush := func() error {
 		if !inEntry {
-			return
+			return nil
 		}
 		inEntry, inFields, inResBlock = false, false, false
 		r, ok := e.resolved(major)
 		if !ok {
-			return
+			// pnpm still reads the entry; its resolution must not go unseen.
+			return pnpmErr(e.keyLine, "package entry without a name")
 		}
-		k := r.Name + "@" + r.Version + "\x00" + r.URL
+		// A file: dependency and a registry package may share name and
+		// version: keep both, or the registry one skips the audit.
+		k := r.Name + "@" + r.Version + "\x00" + r.URL + "\x00" + strconv.FormatBool(r.Local)
 		if _, dup := seen[k]; dup {
-			return
+			return nil
 		}
 		seen[k] = struct{}{}
 		out = append(out, r)
+		return nil
 	}
 
 	for sc.Scan() {
@@ -98,9 +104,30 @@ func ParsePNPM(data []byte) ([]Resolved, error) {
 		if blank {
 			continue
 		}
+		// Block scalar content is text, whatever it looks like.
+		if blockIndent >= 0 {
+			if indent > blockIndent {
+				continue
+			}
+			blockIndent = -1
+		}
+		// A quoted value or flow collection may continue on lines of any
+		// indentation, which YAML reads as part of it: lines that look like
+		// fields, entries, or lockfileVersion. pnpm writes each value on one
+		// line, so refuse one left open (a resolution is read in full).
+		v := pnpmLineValue(trimmed)
+		resolution := inPackages && inEntry && indent == 4 && pnpmIsResolution(trimmed)
+		if pnpmValueOpen(v) && !resolution {
+			return nil, pnpmErr(lineNo, "value continues on another line")
+		}
+		if pnpmBlockScalar(v) {
+			blockIndent = indent
+		}
 
 		if indent == 0 {
-			flush()
+			if err := flush(); err != nil {
+				return nil, err
+			}
 			inPackages = false
 			if trimmed == "---" {
 				continue
@@ -131,7 +158,9 @@ func ParsePNPM(data []byte) ([]Resolved, error) {
 
 		switch {
 		case indent == 2:
-			flush()
+			if err := flush(); err != nil {
+				return nil, err
+			}
 			key, inline, err := pnpmEntryKey(trimmed)
 			if err != nil || (inline != "" && inline != "{}" && !strings.HasPrefix(inline, "#")) {
 				return nil, pnpmErr(lineNo, "unsupported package entry")
@@ -208,7 +237,9 @@ func ParsePNPM(data []byte) ([]Resolved, error) {
 	if flow != "" {
 		return nil, pnpmErr(flowLine, "resolution mapping is not closed")
 	}
-	flush()
+	if err := flush(); err != nil {
+		return nil, err
+	}
 	return out, nil
 }
 
@@ -655,6 +686,80 @@ func pnpmAfterQuote(rest string) error {
 		return nil
 	}
 	return errors.New("unexpected text after quoted value")
+}
+
+// pnpmLineValue returns the value of a "key: value" or "- value" line, or ""
+// when the line has none.
+func pnpmLineValue(t string) string {
+	dash := false
+	for t == "-" || strings.HasPrefix(t, "- ") {
+		t, dash = strings.TrimSpace(t[1:]), true
+	}
+	i := 0
+	if t != "" && (t[0] == '\'' || t[0] == '"') {
+		if j := strings.IndexByte(t[1:], t[0]); j >= 0 {
+			i = j + 2 // past a quoted key
+		}
+	}
+	if j := strings.Index(t[i:], ": "); j >= 0 {
+		return strings.TrimSpace(t[i+j+2:])
+	}
+	if dash {
+		return t
+	}
+	return ""
+}
+
+// pnpmSkipProperties drops a leading anchor or tag from a value.
+func pnpmSkipProperties(v string) string {
+	for v != "" && (v[0] == '&' || v[0] == '!') {
+		i := strings.IndexAny(v, " \t")
+		if i < 0 {
+			return ""
+		}
+		v = strings.TrimLeft(v[i:], " \t")
+	}
+	return v
+}
+
+// pnpmValueOpen reports whether a value starts a quoted scalar or flow
+// collection that does not close on its line.
+func pnpmValueOpen(v string) bool {
+	v = pnpmSkipProperties(v)
+	if v == "" {
+		return false
+	}
+	switch v[0] {
+	case '\'', '"':
+		q := v[0]
+		for i := 1; i < len(v); i++ {
+			switch {
+			case q == '"' && v[i] == '\\':
+				i++
+			case v[i] == q && q == '\'' && i+1 < len(v) && v[i+1] == '\'':
+				i++
+			case v[i] == q:
+				return false
+			}
+		}
+		return true
+	case '{', '[':
+		_, closed := pnpmFlowMap(v)
+		return !closed
+	}
+	return false
+}
+
+// pnpmBlockScalar reports whether a value starts a block scalar (| or >).
+func pnpmBlockScalar(v string) bool {
+	v = pnpmSkipProperties(v)
+	return v != "" && (v[0] == '|' || v[0] == '>')
+}
+
+// pnpmIsResolution reports whether a field line is the resolution field.
+func pnpmIsResolution(line string) bool {
+	key, _, err := pnpmKeyValue(line)
+	return err == nil && key == "resolution"
 }
 
 // pnpmURLReadable reports whether the source audit can read a resolution URL.
