@@ -25,14 +25,19 @@ func (claimed) Exists(context.Context, string) (registry.Status, error) { return
 
 func testMalDB(t *testing.T) *maldb.DB {
 	t.Helper()
+	return malDBOf(t,
+		maldb.Record{ID: "MAL-1", Ecosystem: maldb.NPM, Name: "evil", All: true, Campaign: "tea-xyz-token-farming"},
+		maldb.Record{ID: "MAL-2", Ecosystem: maldb.NPM, Name: "hijacked", Versions: []string{"2.0.1"}},
+		maldb.Record{ID: "MAL-3", Ecosystem: maldb.PyPI, Name: "bad-pkg", Versions: []string{"1.0.0"}},
+	)
+}
+
+func malDBOf(t *testing.T, recs ...maldb.Record) *maldb.DB {
+	t.Helper()
 	var buf bytes.Buffer
 	zw := gzip.NewWriter(&buf)
 	enc := json.NewEncoder(zw)
-	for _, r := range []maldb.Record{
-		{ID: "MAL-1", Ecosystem: maldb.NPM, Name: "evil", All: true, Campaign: "tea-xyz-token-farming"},
-		{ID: "MAL-2", Ecosystem: maldb.NPM, Name: "hijacked", Versions: []string{"2.0.1"}},
-		{ID: "MAL-3", Ecosystem: maldb.PyPI, Name: "bad-pkg", Versions: []string{"1.0.0"}},
-	} {
+	for _, r := range recs {
 		if err := enc.Encode(r); err != nil {
 			t.Fatal(err)
 		}

@@ -113,7 +113,10 @@ type Finding struct {
 	SuggestionURL   string   `json:"suggestion_url,omitempty"`
 	Message         string   `json:"message,omitempty"`
 	IDs             []string `json:"ids,omitempty"`
-	Campaign        string   `json:"campaign,omitempty"`
+	// AffectedVersions lists the malicious versions or ranges of a package
+	// that is only partly malicious (severity high). Pin a version outside it.
+	AffectedVersions []string `json:"affected_versions,omitempty"`
+	Campaign         string   `json:"campaign,omitempty"`
 }
 
 // Warning is a non-fatal issue that may leave the scan incomplete.

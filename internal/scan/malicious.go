@@ -130,12 +130,75 @@ func maliciousFinding(db *maldb.DB, ecosystem, name, version string, exact bool)
 		Message:     fmt.Sprintf("%s package %q is a known malicious package (%s)", ecosystem, name, strings.Join(ids, ", ")),
 	}
 	f.Campaign = lead.Campaign
+	if best == maldb.Affected && !lead.All {
+		f.Message = fmt.Sprintf("%s package %q is malicious at version %s (%s); other versions are not listed",
+			ecosystem, name, check, strings.Join(ids, ", "))
+	}
 	if best == maldb.Unknown {
 		f.Severity = SeverityHigh
-		f.Message = fmt.Sprintf("%s package %q has malicious versions (%s) and %q is not pinned to a known-clean one",
-			ecosystem, name, strings.Join(ids, ", "), version)
+		f.AffectedVersions = affectedVersions(recs)
+		listed := strings.Join(ids, ", ")
+		if len(f.AffectedVersions) > 0 {
+			listed += ": " + strings.Join(f.AffectedVersions, ", ")
+		}
+		switch {
+		case exact:
+			f.Message = fmt.Sprintf("%s package %q has malicious versions (%s), and %s could not be compared with them",
+				ecosystem, name, listed, version)
+		case strings.TrimSpace(version) == "":
+			f.Message = fmt.Sprintf("%s package %q has malicious versions (%s); pin a version outside them",
+				ecosystem, name, listed)
+		default:
+			f.Message = fmt.Sprintf("%s package %q has malicious versions (%s), and %q is not pinned to a known-clean one",
+				ecosystem, name, listed, version)
+		}
 	}
 	return f, true
+}
+
+// affectedVersions lists the versions and ranges the advisories name, in
+// advisory order without duplicates: "5.6.1", ">=1.2.0 <1.2.4".
+func affectedVersions(recs []maldb.Record) []string {
+	var out []string
+	seen := make(map[string]struct{})
+	add := func(v string) {
+		if v == "" {
+			return
+		}
+		if _, dup := seen[v]; dup {
+			return
+		}
+		seen[v] = struct{}{}
+		out = append(out, v)
+	}
+	for _, rec := range recs {
+		if rec.All {
+			continue
+		}
+		for _, v := range rec.Versions {
+			add(v)
+		}
+		for _, r := range rec.Ranges {
+			add(formatRange(r))
+		}
+	}
+	return out
+}
+
+// formatRange writes an OSV range as comparisons: introduced is inclusive,
+// fixed exclusive, last_affected inclusive. An introduced of 0 is open.
+func formatRange(r maldb.Range) string {
+	var parts []string
+	if r.Introduced != "" && r.Introduced != "0" {
+		parts = append(parts, ">="+r.Introduced)
+	}
+	switch {
+	case r.Fixed != "":
+		parts = append(parts, "<"+r.Fixed)
+	case r.LastAffected != "":
+		parts = append(parts, "<="+r.LastAffected)
+	}
+	return strings.Join(parts, " ")
 }
 
 // exactVersion reports whether a declared version is one concrete version

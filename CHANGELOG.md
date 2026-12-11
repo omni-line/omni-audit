@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `check` takes a name with an exact version (`chalk@5.6.2`, `requests==2.32.3`, `module@v1.2.3`, `vendor/name:1.2.3`, `group:artifact:1.2.3`; `name@1.2.3` for Cargo and RubyGems) and checks that version against the malicious-package database, so a clean version of a once-hijacked package is `allow`. A range is a usage error. Docker and Conan names take no version
+- Malicious findings for a package with only some malicious versions carry `affected_versions`, the versions and ranges the advisories list
+
+### Fixed
+
+- A `check` of a bare name with some malicious versions no longer says `"" is not pinned`; the message lists the affected versions and asks for a version outside them (#30)
+
 ## [0.13.1] — 2026-12-11
 
 ### Changed
