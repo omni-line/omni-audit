@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.14.0] — 2026-12-11
+
 ### Added
 
 - `check` takes a name with an exact version (`chalk@5.6.2`, `requests==2.32.3`, `module@v1.2.3`, `vendor/name:1.2.3`, `group:artifact:1.2.3`; `name@1.2.3` for Cargo and RubyGems) and checks that version against the malicious-package database, so a clean version of a once-hijacked package is `allow`. A range is a usage error. Docker and Conan names take no version
