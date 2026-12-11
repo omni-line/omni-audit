@@ -25,6 +25,7 @@ func Go(c registry.Checker) Ecosystem {
 		PackageURL: goproxy.PackageURL,
 		Remediation: "Keep private modules under a domain you control, set GOPRIVATE so the " +
 			"public proxy is never asked, and publish a go-import meta tag for vanity paths.",
-		Checker: c,
+		SplitVersion: splitLast("@"),
+		Checker:      c,
 	}
 }

@@ -27,7 +27,8 @@ func NPM(c registry.Checker) Ecosystem {
 		PackageURL:    regnpm.PackageURL,
 		Remediation: "Claim the name (or its @scope as an npm organization) on npmjs.com, " +
 			"and map internal scopes to your private registry in .npmrc.",
-		Checker: c,
+		SplitVersion: splitLast("@"),
+		Checker:      c,
 	}
 	if ns, ok := c.(registry.Namespaced); ok {
 		eco.Namespace = ns.PackageNamespace

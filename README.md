@@ -267,7 +267,7 @@ Without `--strict`, registry failures and unreadable manifests are reported as w
 
 ### For agents
 
-`check` does not walk a tree. Pass the package name, not a version spec:
+`check` does not walk a tree. Pass a package name, or a name with the exact version you will install (`chalk@5.6.2`, `requests==2.32.3`, `module@v1.2.3`, `vendor/name:1.2.3`, `group:artifact:1.2.3`; cargo and RubyGems use `name@1.2.3`). The version only matters for packages with some malicious versions: without one, such a package is a `high` finding whose `affected_versions` lists the versions to avoid; with one outside that list, it is allowed. A range is an error.
 
 ```bash
 omni-audit check --ecosystem npm --agent crossenv

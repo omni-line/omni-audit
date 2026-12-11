@@ -26,7 +26,8 @@ func Composer(c registry.Checker) Ecosystem {
 		PackageURL:    packagist.PackageURL,
 		Remediation: "Register the vendor name on Packagist so nobody else can publish under it, " +
 			"and declare your private repository in composer.json \"repositories\".",
-		Checker: c,
+		SplitVersion: splitLast(":"),
+		Checker:      c,
 	}
 	if ns, ok := c.(registry.Namespaced); ok {
 		eco.Namespace = ns.PackageNamespace

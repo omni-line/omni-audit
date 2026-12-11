@@ -25,6 +25,7 @@ func Cargo(c registry.Checker) Ecosystem {
 		PackageURL: cratesio.PackageURL,
 		Remediation: "Claim the crate name on crates.io, and point Cargo at your private registry " +
 			"(e.g. Omni Line) via .cargo/config.toml.",
-		Checker: c,
+		SplitVersion: splitLast("@"),
+		Checker:      c,
 	}
 }
