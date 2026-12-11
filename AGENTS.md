@@ -58,7 +58,7 @@ ecosystem-specific branches to `discover`, `scan`, or `report`.
 - Values from scanned files are untrusted: text output must pass them through `report.clean`.
 - Skip `node_modules`, `vendor`, `target`, `.bundle`, `.venv`, `venv`, `__pycache__`, `.git`, `dist`, `build` when discovering manifests.
 - Tests: unit tests with `httptest` for registries; no live network required in `go test` (typosquat uses the embedded corpus).
-- Typosquat scans are offline; do not download corpora at scan time. Refresh with `make corpus`.
+- Typosquat scans are offline; do not download corpora at scan time. Refresh with `make corpus`; `update-corpus.yml` does it monthly and opens a PR.
 - Registry config checks (`internal/regconfig`) are offline and must never copy a secret value into an `Issue`; URLs go through `lockfile.RedactURL`. Credentials in files a `.gitignore` excludes are not reported.
 - Malicious-package checks (`internal/scan/malicious.go`) are offline against `maldb.Default()`. Fresher data comes from bumping `github.com/omni-line/mal-check` in `go.mod`, never from a download at scan time.
 

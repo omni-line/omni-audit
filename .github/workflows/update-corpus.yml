@@ -1,0 +1,89 @@
+name: update-corpus
+
+# Rebuild the embedded popular-package snapshots (internal/corpus) monthly and
+# open a PR when they changed. Typosquat checks compare names against them
+# offline, so a stale corpus misses packages that became popular since.
+on:
+  schedule:
+    - cron: "23 6 1 * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+
+      - name: Rebuild snapshots
+        run: |
+          cp internal/corpus/meta.json "$RUNNER_TEMP/meta.old.json"
+          go run ./scripts/update-corpus -out internal/corpus
+
+      # update-corpus falls back to a short seed list when a registry API
+      # fails. Don't ship that as a refresh.
+      - name: Refuse a degraded snapshot
+        run: |
+          jq -r --slurpfile old "$RUNNER_TEMP/meta.old.json" '
+            .ecosystems | to_entries[]
+            | .key as $eco | .value as $new | ($old[0].ecosystems[$eco]) as $was
+            | select($was != null)
+            | select((($new.source | startswith("seeded")) and (($was.source | startswith("seeded")) | not))
+                     or ($new.count < ($was.count * 9 / 10)))
+            | "\($eco): \($new.count) names from \($new.source); was \($was.count) from \($was.source)"
+          ' internal/corpus/meta.json > "$RUNNER_TEMP/degraded.txt"
+          if [ -s "$RUNNER_TEMP/degraded.txt" ]; then
+            echo "::error::corpus refresh came back degraded; no PR opened"
+            cat "$RUNNER_TEMP/degraded.txt"
+            exit 1
+          fi
+
+      - name: Test against the new snapshots
+        run: go test -count=1 ./...
+
+      - name: Open pull request
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # meta.json carries a timestamp, and gzip bytes can differ for the
+          # same list, so compare the decompressed lists and keep only the
+          # files whose names changed.
+          changed=0
+          for f in internal/corpus/*.json.gz; do
+            if cmp -s <(git show "HEAD:$f" | gzip -dc) <(gzip -dc "$f"); then
+              git checkout -- "$f"
+            else
+              changed=1
+            fi
+          done
+          if [ "$changed" = 0 ]; then
+            echo "snapshots unchanged"
+            exit 0
+          fi
+          day=$(date -u +%Y-%m-%d)
+          branch="data/corpus-${day}"
+          if git ls-remote --exit-code --heads origin "$branch" >/dev/null; then
+            echo "branch $branch already exists"
+            exit 0
+          fi
+          counts=$(jq -r '.ecosystems | to_entries | map("\(.key) \(.value.count)") | join(", ")' internal/corpus/meta.json)
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "$branch"
+          git add internal/corpus
+          git commit -s -m "corpus: refresh popular-package snapshots (${day})" -m "Counts: ${counts}"
+          git push origin "$branch"
+          gh pr create --base main --head "$branch" \
+            --title "corpus: refresh popular-package snapshots (${day})" \
+            --body "Monthly rebuild with \`make corpus\`. Counts: ${counts}. Tests passed against the new snapshots in this run, and no ecosystem fell back to its seed list or lost more than 10% of its names. PRs opened with GITHUB_TOKEN do not trigger CI; close and reopen the PR to run it before merging."

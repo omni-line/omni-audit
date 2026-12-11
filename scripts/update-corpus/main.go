@@ -23,6 +23,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -39,7 +40,9 @@ const (
 	userAgent    = "omni-audit-update-corpus (+https://github.com/omni-line/omni-audit)"
 	orderedBy    = "downloads"
 	minNames     = 100
-	perPage      = 100
+	// perPage is the names-only endpoint's page size; ecosyste.ms caps
+	// pagination at page 100, so a list can hold up to 100 * perPage names.
+	perPage = 1000
 )
 
 type source struct {
@@ -173,21 +176,68 @@ func run(ctx context.Context, outDir string) error {
 	return os.WriteFile(filepath.Join(outDir, "meta.json"), append(raw, '\n'), 0o644)
 }
 
+// fetchAttempts bounds retries of one request. A list takes up to 250 pages,
+// and one failed page would otherwise drop the ecosystem to its seed list.
+const fetchAttempts = 5
+
+// retryBase is the first backoff; tests shorten it.
+var retryBase = 2 * time.Second
+
+// getJSON fetches rawURL into v, retrying network errors, 429 and 5xx with
+// backoff (or the server's Retry-After, capped at a minute).
 func getJSON(ctx context.Context, c *http.Client, rawURL string, v any) error {
+	wait := retryBase
+	var err error
+	for attempt := 1; ; attempt++ {
+		var retryAfter time.Duration
+		var retry bool
+		retry, retryAfter, err = getJSONOnce(ctx, c, rawURL, v)
+		if err == nil || !retry || attempt == fetchAttempts {
+			return err
+		}
+		d := wait
+		if retryAfter > 0 {
+			d = retryAfter
+		}
+		if d > time.Minute {
+			d = time.Minute
+		}
+		fmt.Fprintf(os.Stderr, "retry %d/%d in %s: %v\n", attempt, fetchAttempts-1, d, err)
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(d):
+		}
+		wait *= 2
+	}
+}
+
+func getJSONOnce(ctx context.Context, c *http.Client, rawURL string, v any) (retry bool, retryAfter time.Duration, err error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
-		return err
+		return false, 0, err
 	}
 	req.Header.Set("User-Agent", userAgent)
 	req.Header.Set("Accept", "application/json")
 	resp, err := c.Do(req)
 	if err != nil {
-		return err
+		return ctx.Err() == nil, 0, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("GET %s: status %d", rawURL, resp.StatusCode)
+		err := fmt.Errorf("GET %s: status %d", rawURL, resp.StatusCode)
+		if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 {
+			if s, convErr := strconv.Atoi(strings.TrimSpace(resp.Header.Get("Retry-After"))); convErr == nil && s > 0 {
+				retryAfter = time.Duration(s) * time.Second
+			}
+			return true, retryAfter, err
+		}
+		return false, 0, err
 	}
+	return false, 0, decodeBody(resp, v)
+}
+
+func decodeBody(resp *http.Response, v any) error {
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBodyBytes+1))
 	if err != nil {
 		return err
@@ -258,11 +308,11 @@ func fetchEcosyste(registry, sortKey string) func(context.Context, *http.Client,
 			if err := ctx.Err(); err != nil {
 				return nil, err
 			}
-			u := fmt.Sprintf("%s/%s/packages?sort=%s&order=desc&per_page=%d&page=%d",
+			// package_names returns the same order as packages without the
+			// full records (about 20 KB instead of 13 MB per 100 names).
+			u := fmt.Sprintf("%s/%s/package_names?sort=%s&order=desc&per_page=%d&page=%d",
 				ecosysteBase, url.PathEscape(registry), url.QueryEscape(sortKey), perPage, page)
-			var rows []struct {
-				Name string `json:"name"`
-			}
+			var rows []string
 			if err := getJSON(ctx, c, u, &rows); err != nil {
 				return nil, err
 			}
@@ -270,7 +320,7 @@ func fetchEcosyste(registry, sortKey string) func(context.Context, *http.Client,
 				break
 			}
 			for _, row := range rows {
-				n := row.Name
+				n := row
 				if registry == "hub.docker.com" {
 					n = strings.ToLower(strings.TrimPrefix(strings.TrimSpace(n), "library/"))
 				}
