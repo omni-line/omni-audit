@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.13.1] — 2026-12-11
+
+### Changed
+
+- The malicious-package database is the OpenSSF malicious-packages snapshot of 2026-12-11 (`github.com/omni-line/mal-check` v0.2.1): 243,034 records, up from 239,358 in the 2026-10-20 snapshot that 0.13.0 carried
+- The popular-package lists used for typosquat checks were refreshed on 2026-12-11. Counts are unchanged; new names include 1,991 for npm, 1,577 for Docker Hub, and 934 for PyPI
+
+### Fixed
+
+- `make corpus` (`scripts/update-corpus`) works again. ecosyste.ms caps pagination at page 100, so npm fell back to its seed list at page 101, and fetching full package records ran Docker Hub into the 30-minute deadline. The tool now reads package names only, 1,000 per page, and retries network errors, 429, and 5xx responses
+
 ## [0.13.0] — 2026-12-10
 
 ### Added
