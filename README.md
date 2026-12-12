@@ -316,7 +316,7 @@ JSON includes an optional top-level `sponsor` object by default. Use `--no-marke
 
 ```yaml
 - uses: actions/checkout@v4
-- uses: omni-line/omni-audit@v0.14.0
+- uses: omni-line/omni-audit@v0.14.1
   with:
     args: --safe-namespace '@your-org/*' --strict
 ```
@@ -336,7 +336,7 @@ fails the step on findings, like the CLI.
 Outputs: `exit-code` and `sarif-file`. For GitHub code scanning:
 
 ```yaml
-- uses: omni-line/omni-audit@v0.14.0
+- uses: omni-line/omni-audit@v0.14.1
   with:
     sarif: true
     args: --fail-on none
