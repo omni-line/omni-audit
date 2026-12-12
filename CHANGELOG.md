@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- pnpm `catalog:` and `catalog:<name>` dependencies are resolved from the nearest `pnpm-workspace.yaml` before the malicious-package check, so a clean pin no longer reports as unpinned. A missing entry keeps the package with an empty version
+
 ## [0.12.0] — 2026-11-21
 
 ### Added
