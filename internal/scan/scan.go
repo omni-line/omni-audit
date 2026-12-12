@@ -14,6 +14,7 @@ import (
 	"github.com/omni-line/omni-audit/internal/ecosystem"
 	"github.com/omni-line/omni-audit/internal/lockfile"
 	"github.com/omni-line/omni-audit/internal/manifest"
+	"github.com/omni-line/omni-audit/internal/manifest/npm"
 	"github.com/omni-line/omni-audit/internal/match"
 	"github.com/omni-line/omni-audit/internal/regconfig"
 	"github.com/omni-line/omni-audit/internal/registry"
@@ -323,7 +324,7 @@ func Run(ctx context.Context, root string, opts Options) (*Result, error) {
 	var occs []occurrence
 	for _, m := range walk.Manifests {
 		eco := byName[m.Ecosystem]
-		deps, err := parse(eco, m)
+		deps, err := parse(root, eco, m)
 		if err != nil {
 			res.Warnings = append(res.Warnings, Warning{
 				Kind: WarnManifest, Ecosystem: eco.Name, Manifest: m.Path, Message: err.Error(),
@@ -489,12 +490,19 @@ func enabledChecks(opts Options) []string {
 	return out
 }
 
-func parse(eco *ecosystem.Ecosystem, m discover.Manifest) ([]manifest.Dependency, error) {
+func parse(root string, eco *ecosystem.Ecosystem, m discover.Manifest) ([]manifest.Dependency, error) {
 	data, err := manifest.ReadFile(m.Path)
 	if err != nil {
 		return nil, err
 	}
-	return eco.Parse(m.Rel, data)
+	deps, err := eco.Parse(m.Rel, data)
+	if err != nil {
+		return nil, err
+	}
+	if eco.Name == "npm" {
+		deps = npm.ResolveCatalogs(root, m.Path, deps)
+	}
+	return deps, nil
 }
 
 // auditLockfiles flags resolutions outside the expected hosts and returns

@@ -167,6 +167,42 @@ func (unclaimed) Exists(context.Context, string) (registry.Status, error) {
 	return registry.NotFound, nil
 }
 
+// A catalog: reference is checked against the version pnpm-workspace.yaml
+// declares, so a clean pin is quiet and a bad pin or range still reports.
+func TestRunResolvesPnpmCatalogs(t *testing.T) {
+	root := t.TempDir()
+	for dir, version := range map[string]string{"clean": "2.0.0", "pinned": "2.0.1", "ranged": "^2.0.0"} {
+		mustWrite(t, filepath.Join(root, dir, "package.json"), `{"dependencies": {"hijacked": "catalog:"}}`)
+		mustWrite(t, filepath.Join(root, dir, "pnpm-workspace.yaml"), "catalog:\n  hijacked: "+version+"\n")
+	}
+	mustWrite(t, filepath.Join(root, "nocatalog", "package.json"), `{"dependencies": {"hijacked": "catalog:"}}`)
+
+	ecos := []ecosystem.Ecosystem{ecosystem.NPM(claimed{})}
+	res, err := scan.Run(context.Background(), root, scan.Options{Ecosystems: ecos, NoTyposquat: true, ExpectedHosts: npmjs, Malicious: testMalDB(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string][2]string{}
+	for _, f := range res.Findings {
+		dir := filepath.Base(filepath.Dir(f.Manifest))
+		got[dir] = [2]string{f.Version, f.Severity}
+	}
+	want := map[string][2]string{
+		"pinned": {"2.0.1", scan.SeverityCritical},
+		"ranged": {"^2.0.0", scan.SeverityHigh},
+		// no workspace file: the package stays, with an empty version
+		"nocatalog": {"", scan.SeverityHigh},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("findings = %+v, want %+v", got, want)
+	}
+	for dir, w := range want {
+		if got[dir] != w {
+			t.Errorf("%s = %+v, want %+v", dir, got[dir], w)
+		}
+	}
+}
+
 // A pnpm catalog reference has no version in package.json (#20). The exact
 // version in pnpm-lock.yaml is checked instead, and a file: dependency is the
 // project's own code.
