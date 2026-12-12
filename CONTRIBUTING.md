@@ -93,7 +93,8 @@ To add an ecosystem for **dependency-confusion** checks (for example Cargo):
 3. **Wiring** — `internal/ecosystem/cargo.go`: one constructor returning an
    `Ecosystem{...}` with `IsManifest`, `Parse`, `Normalize`, `PackageURL`,
    `Remediation`, and `Checker`; add it to `Default`. Set `PeerNamespace`,
-   `Implied`, or `CorpusKey` when typosquat needs them.
+   `Implied`, or `CorpusKey` when typosquat needs them, and `SplitVersion` when the
+   malicious-package database covers the ecosystem (so `check` accepts `name@version`).
 4. **Tests** — parser table tests, a registry test with `httptest` (no live
    network), and a manifest-detection case in `ecosystem_test.go`.
 
@@ -108,9 +109,12 @@ After the steps above, also:
 6. **Lockfile / shadow-registry** (when the package manager writes lockfiles with
    resolved URLs) — add a `lockfile.Kind` in `lockfile.Default()` with `IsLockfile`
    + `Parse`, and ensure public registry hostnames appear in `lockfile.PublicHosts`.
-   Today parsers cover npm (`package-lock.json` / shrinkwrap / `yarn.lock`), Poetry
-   (`poetry.lock`), and Composer (`composer.lock`). Hosts listed without a parser
-   have no effect until a parser exists.
+   Today parsers cover npm (`package-lock.json` / shrinkwrap / `yarn.lock` /
+   `pnpm-lock.yaml`), Poetry (`poetry.lock`), and Composer (`composer.lock`).
+   Hosts listed without a parser have no effect until a parser exists. A parser
+   may return entries with an empty URL when the lockfile records none (pnpm):
+   they feed the malicious-package check but not the source audit. Mark
+   directory dependencies `Local`.
 
 The `ecosystem` JSON value you choose becomes part of the output schema; do not
 rename it later.

@@ -55,6 +55,10 @@ type Ecosystem struct {
 	// CorpusKey maps a package name for typosquat corpus lookup. When nil,
 	// Key is used. Docker uses this to map official images into library/.
 	CorpusKey func(name string) string
+	// SplitVersion splits a `check` argument that pins a version (npm
+	// chalk@5.6.2, PyPI requests==2.32.3) into name and version. ok is
+	// false for a bare name. Optional: without it, every argument is a name.
+	SplitVersion func(arg string) (name, version string, ok bool)
 	// Remediation is short, vendor-neutral advice for an unclaimed name.
 	Remediation string
 	// Checker queries the public registry.

@@ -26,6 +26,7 @@ func Maven(c registry.Checker) Ecosystem {
 		PackageURL:    mavencentral.PackageURL,
 		Remediation: "Reserve coordinates on Maven Central (or claim the group), and point builds " +
 			"at a private/virtual registry (Omni Line or equivalent).",
-		Checker: c,
+		SplitVersion: splitMaven,
+		Checker:      c,
 	}
 }

@@ -187,11 +187,15 @@ func checkUsage(fs *flag.FlagSet, w io.Writer) {
 
 Look up proposed package names before adding them. No project tree is walked.
 Each name is compared offline to the popular-package corpus and checked on
-the public registry. Pass the package name, not a version spec (lodash, not
-lodash@4).
+the public registry. Pass a name, or a name with the exact version you will
+install, to check that version against the malicious-package database:
+npm chalk@5.6.2, pypi requests==2.32.3, go module@v1.2.3, cargo and rubygems
+name@1.2.3, composer vendor/name:1.2.3, maven group:artifact:1.2.3. A range
+(chalk@^5) is an error.
 
   omni-audit check --ecosystem npm --agent crossenv
   omni-audit check --ecosystem pypi requests urllib3
+  omni-audit check --ecosystem npm --agent chalk@5.6.2
 
 Exit codes:
   0  allow — claimed names, no typosquat at or above --min-severity

@@ -26,7 +26,8 @@ func PyPI(c registry.Checker) Ecosystem {
 		PackageURL: regpypi.PackageURL,
 		Remediation: "Reserve the name on PyPI, and install internal packages with --index-url " +
 			"pointing at your private index (--extra-index-url lets the public index win).",
-		Checker: c,
+		SplitVersion: splitLast("=="),
+		Checker:      c,
 	}
 }
 

@@ -9,7 +9,47 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- pnpm `catalog:` and `catalog:<name>` dependencies are resolved from the nearest `pnpm-workspace.yaml` before the malicious-package check, so a clean pin no longer reports as unpinned. A missing entry keeps the package with an empty version
+- pnpm `catalog:` and `catalog:<name>` dependencies are resolved from the nearest `pnpm-workspace.yaml` before the malicious-package check, so a clean pin no longer reports as unpinned. A missing entry keeps the package with an empty version.
+
+## [0.14.0] — 2026-12-11
+
+### Added
+
+- `check` takes a name with an exact version (`chalk@5.6.2`, `requests==2.32.3`, `module@v1.2.3`, `vendor/name:1.2.3`, `group:artifact:1.2.3`; `name@1.2.3` for Cargo and RubyGems) and checks that version against the malicious-package database, so a clean version of a once-hijacked package is `allow`. A range is a usage error. Docker and Conan names take no version
+- Malicious findings for a package with only some malicious versions carry `affected_versions`, the versions and ranges the advisories list
+
+### Fixed
+
+- A `check` of a bare name with some malicious versions no longer says `"" is not pinned`; the message lists the affected versions and asks for a version outside them (#30)
+
+## [0.13.1] — 2026-12-11
+
+### Changed
+
+- The malicious-package database is the OpenSSF malicious-packages snapshot of 2026-12-11 (`github.com/omni-line/mal-check` v0.2.1): 243,034 records, up from 239,358 in the 2026-10-20 snapshot that 0.13.0 carried
+- The popular-package lists used for typosquat checks were refreshed on 2026-12-11. Counts are unchanged; new names include 1,991 for npm, 1,577 for Docker Hub, and 934 for PyPI
+
+### Fixed
+
+- `make corpus` (`scripts/update-corpus`) works again. ecosyste.ms caps pagination at page 100, so npm fell back to its seed list at page 101, and fetching full package records ran Docker Hub into the 30-minute deadline. The tool now reads package names only, 1,000 per page, and retries network errors, 429, and 5xx responses
+
+## [0.13.0] — 2026-12-10
+
+### Added
+
+- `pnpm-lock.yaml` (lockfileVersion 5.x, 6.x, and 9.x) is read as an npm lockfile. Locked versions feed the malicious-package check, so a declaration such as `"chalk": "catalog:"` is judged by the version pnpm installed instead of being reported as not pinned. Tarball, git, and runtime (node, deno, bun) download URLs are audited for source (`shadow_registry`), and so is the `registry` field of a resolution in lockfiles before 9.x, which pnpm 7 and earlier download from; pnpm records registry URLs only with `lockfileIncludeTarballUrl`, and entries without a URL do not count toward `stats.resolved_packages`. `--installed` compares `node_modules/.pnpm` packages with it. Directory (`file:`) dependencies count as locked and are not checked as registry packages; a registry package with the same name and version is still checked. Each entry is read as pnpm reads it: the name and version come from the key, and the resolution type alone picks what is fetched, so a `directory` field without the type, or a tarball beside it, does not hide a download. Resolution mappings that span lines and quoted, escaped, or commented values are read in full; a lockfile the parser cannot read as pnpm does (an unclosed resolution, a URL that is null, on a line of its own, in a block scalar, or that does not parse, anchors, aliases, or tags, a quoted or flow value left open across lines, an entry without a name, a name or version that contradicts the key or would change the registry URL, a resolution, name, or version in a snapshot, 9.x packages without snapshots, a resolution type pnpm does not fetch itself, other indentation, a `lockfileVersion` that is unreadable or comes after the packages) is reported as a lockfile warning instead of being read in part
+
+### Fixed
+
+- Lockfile resolution hosts are compared as clients read them. Only ASCII letters are lowercased, so a host such as `regİstry.example` no longer matches `--expected-host registry.example`; a host that is not plain ASCII, or an `http(s)` URL whose host cannot be read (a percent-escape, a missing `//`), is reported as `shadow_registry` instead of being skipped. `--expected-host` takes an internationalized name in its `xn--` form, and credentials in a URL that does not parse are redacted
+- The GitHub Action no longer needs `unzip` on Windows runners. Newer `windows-latest` images ship without it, so the install step failed with `unzip: command not found`; the release zip is now extracted with Windows PowerShell
+
+## [0.12.1] — 2026-12-08
+
+### Changed
+
+- Reworded the Omni Line copy in the text report, the JSON `sponsor` message, and the shadow-registry remediation: Virtual Registries are described as one URL for internal and public packages
+
 
 ## [0.12.0] — 2026-11-21
 

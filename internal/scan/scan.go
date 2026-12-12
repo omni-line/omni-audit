@@ -66,7 +66,7 @@ const (
 )
 
 // RemediationShadow is the default guidance for unexpected lockfile sources.
-const RemediationShadow = "Point the package manager at your internal registry proxy and regenerate the lockfile so resolved URLs use that host. Omni Line Virtual Registries expose one URL that routes internal and external packages correctly."
+const RemediationShadow = "Point the package manager at your internal registry proxy and regenerate the lockfile so resolved URLs use that host. Omni Line Virtual Registries serve internal and public packages from one URL."
 
 // DefaultConcurrency is used when Options.Concurrency is not positive.
 const DefaultConcurrency = 16
@@ -114,7 +114,10 @@ type Finding struct {
 	SuggestionURL   string   `json:"suggestion_url,omitempty"`
 	Message         string   `json:"message,omitempty"`
 	IDs             []string `json:"ids,omitempty"`
-	Campaign        string   `json:"campaign,omitempty"`
+	// AffectedVersions lists the malicious versions or ranges of a package
+	// that is only partly malicious (severity high). Pin a version outside it.
+	AffectedVersions []string `json:"affected_versions,omitempty"`
+	Campaign         string   `json:"campaign,omitempty"`
 }
 
 // Warning is a non-fatal issue that may leave the scan incomplete.
@@ -142,7 +145,8 @@ type Stats struct {
 	InstalledPackages int `json:"installed_packages,omitempty"`
 	// Packages counts dependency declarations across all manifests.
 	Packages int `json:"packages"`
-	// ResolvedPackages counts lockfile resolutions inspected for source policy.
+	// ResolvedPackages counts lockfile resolutions with a URL, which are the
+	// ones inspected for source policy.
 	ResolvedPackages int `json:"resolved_packages"`
 	// UniquePackages is the number of distinct names checked on registries.
 	UniquePackages int `json:"unique_packages"`
@@ -547,11 +551,16 @@ func auditLockfiles(root string, opts Options, res *Result) ([]lockedDep, []lock
 			continue
 		}
 		for _, d := range deps {
-			res.Stats.ResolvedPackages++
+			if d.URL != "" {
+				res.Stats.ResolvedPackages++
+			}
 			// Index before the allowlist skip so a safe namespace still counts
 			// as locked. Drift uses --ignore only, not --safe-namespace.
 			if opts.Installed && m.Ecosystem == "npm" {
 				addLockedVersion(indexes, &lockOrder, filepath.Dir(m.Path), d.Name, d.Version)
+			}
+			if d.Local {
+				continue // the project's own code: drift only
 			}
 			if allowlisted(opts, d.Name, d.Name) {
 				res.Stats.Skipped++

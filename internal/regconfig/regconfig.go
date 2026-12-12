@@ -197,7 +197,7 @@ func unquote(v string) string {
 func literal(v string) bool {
 	v = unquote(v)
 	return v != "" && !strings.Contains(v, "${") && !strings.HasPrefix(v, "$") &&
-		!(strings.HasPrefix(v, "%") && strings.HasSuffix(v, "%"))
+		(!strings.HasPrefix(v, "%") || !strings.HasSuffix(v, "%"))
 }
 
 func isFalse(v string) bool {

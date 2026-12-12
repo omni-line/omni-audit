@@ -103,8 +103,10 @@ those directories.
 ## Before adding a dependency
 
 Run this before writing a new dependency into a manifest or installing it. Pass the
-package name, not a version spec (`lodash`, not `lodash@4`). `<ecosystem>` is one of
-`npm`, `composer`, `pypi`, `go`, `cargo`, `rubygems`, `maven`, `conan`, `docker`.
+package name, or the name with the exact version you will pin (`chalk@5.6.2`;
+`requests==2.32.3` for PyPI, `vendor/name:1.2.3` for Composer, `group:artifact:1.2.3`
+for Maven). Never pass a range (`lodash@^4`). `<ecosystem>` is one of `npm`,
+`composer`, `pypi`, `go`, `cargo`, `rubygems`, `maven`, `conan`, `docker`.
 
 ```bash
 omni-audit check --ecosystem npm --agent <name>
@@ -113,7 +115,7 @@ omni-audit check --ecosystem npm --agent <name>
 | `decision` | Do |
 | --- | --- |
 | `allow` | The name is claimed, not a typosquat, and not known malware. |
-| `block` | Do not add it. Apply an `actions` entry only when `type` is `rename` and `confidence` is `high`. Otherwise show the finding and stop. |
+| `block` | Do not add it. Apply an `actions` entry only when `type` is `rename` and `confidence` is `high`. If the only finding is `malicious` with severity `high` and `affected_versions`, the name is legitimate and some versions were compromised: pick an exact version outside that list (usually the latest one not listed), run `check` again with that version, and pin it if the result is `allow`. Otherwise show the finding and stop. |
 | `unknown` | The lookup failed. Do not treat the name as safe. The process exits 2 even with `--fail-on none`. |
 
 Known malware and unclaimed names have no rename action. After you edit the tree,

@@ -32,6 +32,7 @@ func RubyGems(c registry.Checker) Ecosystem {
 		PackageURL: regruby.PackageURL,
 		Remediation: "Claim the name on rubygems.org, and configure Bundler to use your " +
 			"private source (Omni Line or equivalent).",
-		Checker: c,
+		SplitVersion: splitLast("@"),
+		Checker:      c,
 	}
 }

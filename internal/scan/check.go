@@ -3,6 +3,7 @@ package scan
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -14,6 +15,10 @@ import (
 // Check verifies proposed package names for one ecosystem. It does not walk a
 // tree and does not audit lockfiles. Each name is compared to the embedded
 // popular-package corpus and looked up on the public registry.
+//
+// An argument may pin an exact version when the ecosystem has SplitVersion
+// (npm chalk@5.6.2, PyPI requests==2.32.3). The version is only used for the
+// malicious-package check; the name checks are the same with or without it.
 //
 // An invalid name (one the registry would never accept) is returned as an
 // error and is not sent over the network. A failed lookup is a warning; the
@@ -34,14 +39,29 @@ func Check(ctx context.Context, eco ecosystem.Ecosystem, names []string, opts Op
 	var ordered []*check
 	nsChecks := make(map[nsKey]*nsCheck)
 	var nsOrdered []*nsCheck
-	var occs []occurrence
+	var occs []occurrence      // one per name: unclaimed and typosquat checks
+	var versioned []occurrence // one per name and version: malicious check
+	seenVersion := make(map[string]struct{})
 
-	for _, name := range names {
+	for _, arg := range names {
+		name, ver, err := splitArg(eco, arg)
+		if err != nil {
+			return nil, err
+		}
 		res.Stats.Packages++
 		key := checkKey{eco.Name, eco.Key(name)}
 		if allowlisted(opts, name, key.name) {
 			res.Stats.Skipped++
 			continue
+		}
+		vk := key.name + "\x00" + ver
+		if _, ok := seenVersion[vk]; !ok {
+			seenVersion[vk] = struct{}{}
+			versioned = append(versioned, occurrence{
+				key: key,
+				eco: ecoPtr,
+				dep: manifest.Dependency{Name: name, Version: ver},
+			})
 		}
 		if _, ok := checks[key]; ok {
 			continue
@@ -88,7 +108,7 @@ func Check(ctx context.Context, eco ecosystem.Ecosystem, names []string, opts Op
 		return nil, err
 	}
 	res.Findings = append(res.Findings, typos...)
-	mal, err := auditMalicious(opts, occs, nil)
+	mal, err := auditMalicious(opts, versioned, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -110,6 +130,23 @@ func nameCheckReasons(opts Options) []string {
 		out = append(out, reason)
 	}
 	return out
+}
+
+// splitArg reads one check argument as a name and, when the ecosystem allows
+// it, an exact version. A pinned range (chalk@^5) is an error: the check
+// cannot tell which version it would install.
+func splitArg(eco ecosystem.Ecosystem, arg string) (name, version string, err error) {
+	if eco.SplitVersion == nil {
+		return arg, "", nil
+	}
+	name, version, ok := eco.SplitVersion(arg)
+	if !ok {
+		return arg, "", nil
+	}
+	if strings.TrimSpace(name) == "" || !exactVersion(version) {
+		return "", "", fmt.Errorf("%q: pass a package name, or a name with an exact version", arg)
+	}
+	return name, version, nil
 }
 
 func cleanNames(names []string) ([]string, error) {
