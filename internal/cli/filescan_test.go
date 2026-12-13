@@ -51,6 +51,14 @@ func TestFilescanClean(t *testing.T) {
 	}
 }
 
+func TestFilescanMissingRoot(t *testing.T) {
+	var out, errBuf bytes.Buffer
+	code := cli.Run([]string{"filescan", filepath.Join(t.TempDir(), "missing"), "--no-marketing"}, &out, &errBuf)
+	if code != 2 {
+		t.Fatalf("exit=%d want 2 err=%s", code, errBuf.String())
+	}
+}
+
 func TestIntegrityInitAndCheck(t *testing.T) {
 	root := t.TempDir()
 	mustWrite(t, filepath.Join(root, "a.txt"), "one")

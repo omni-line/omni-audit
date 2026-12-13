@@ -7,13 +7,21 @@ import (
 	"unicode/utf8"
 )
 
-// Disguise extensions that should not hold ELF/PE/Mach-O or script shebangs.
+// Disguise extensions that should not hold ELF/PE/Mach-O binaries.
 var disguiseExts = map[string]struct{}{
 	".jpg": {}, ".jpeg": {}, ".png": {}, ".gif": {}, ".bmp": {}, ".webp": {},
 	".svg": {}, ".ico": {}, ".txt": {}, ".md": {}, ".csv": {}, ".json": {},
 	".xml": {}, ".html": {}, ".htm": {}, ".css": {}, ".woff": {}, ".woff2": {},
 	".ttf": {}, ".eot": {}, ".mp3": {}, ".mp4": {}, ".pdf": {}, ".doc": {},
 	".docx": {}, ".xls": {}, ".xlsx": {},
+}
+
+// binaryDisguiseExts are formats where PHP/shell content is never legitimate
+// (code samples in .md/.html/.txt are normal and must not be flagged).
+var binaryDisguiseExts = map[string]struct{}{
+	".jpg": {}, ".jpeg": {}, ".png": {}, ".gif": {}, ".bmp": {}, ".webp": {},
+	".ico": {}, ".woff": {}, ".woff2": {}, ".ttf": {}, ".eot": {},
+	".mp3": {}, ".mp4": {}, ".pdf": {}, ".doc": {}, ".docx": {}, ".xls": {}, ".xlsx": {},
 }
 
 // Source extensions checked for Trojan Source / invisible Unicode.
@@ -39,12 +47,10 @@ var bidiRunes = map[rune]struct{}{
 	'\u2069': {}, // PDI
 }
 
-// Suspicious zero-width characters (not all ZW chars — avoid flagging
-// legitimate Arabic shaping marks in comments).
+// Suspicious zero-width characters. ZWNJ (U+200C) and ZWJ (U+200D) are omitted:
+// they are required in Persian/Arabic text and in multi-codepoint emoji.
 var zeroWidthRunes = map[rune]struct{}{
 	'\u200B': {}, // ZERO WIDTH SPACE
-	'\u200C': {}, // ZERO WIDTH NON-JOINER (suspicious in Latin source)
-	'\u200D': {}, // ZERO WIDTH JOINER
 	'\u2060': {}, // WORD JOINER
 	'\uFEFF': {}, // BOM / ZWNBSP mid-file
 }
@@ -100,9 +106,9 @@ func magicMismatch(rel string, data []byte) *Hit {
 		kind = "PE"
 	case isMachO(data):
 		kind = "Mach-O"
-	case looksLikePHP(data):
+	case binaryDisguiseExt(ext) && looksLikePHP(data):
 		kind = "PHP"
-	case looksLikeShell(data):
+	case binaryDisguiseExt(ext) && looksLikeShell(data):
 		kind = "shell"
 	}
 	if kind == "" {
@@ -115,6 +121,11 @@ func magicMismatch(rel string, data []byte) *Hit {
 		Message:  Message(KindMagicMismatch) + ": " + kind + " content with " + ext + " extension",
 		RuleID:   "magic:" + kind,
 	}
+}
+
+func binaryDisguiseExt(ext string) bool {
+	_, ok := binaryDisguiseExts[ext]
+	return ok
 }
 
 func isMachO(data []byte) bool {
@@ -291,7 +302,9 @@ func skipEntropy(rel string, opts Options) bool {
 	}
 	lower := strings.ToLower(filepathToSlash(rel))
 	for _, part := range strings.Split(lower, "/") {
-		if part == "dist" || part == "build" || part == "vendor" || part == "node_modules" {
+		// Bundle/dependency trees are scanned for signatures and patterns, but
+		// not for entropy (minified / generated noise).
+		if part == "dist" || part == "build" || part == "vendor" || part == "node_modules" || part == "target" {
 			return true
 		}
 		if opts.SkipEntropyDirs != nil {

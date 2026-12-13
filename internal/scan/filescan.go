@@ -11,7 +11,8 @@ import (
 const WarnFilesystem = "filesystem"
 
 // auditFilesystem runs the offline local malware / injection scanner when
-// opts.Filesystem is set.
+// opts.Filesystem is set. Walk failures become warnings so the main supply-
+// chain scan can continue; use FilesystemScan for a hard error on a bad root.
 func auditFilesystem(root string, opts Options, res *Result) {
 	if !opts.Filesystem {
 		return
@@ -24,6 +25,10 @@ func auditFilesystem(root string, opts Options, res *Result) {
 		res.Warnings = append(res.Warnings, Warning{Kind: WarnFilesystem, Message: err.Error()})
 		return
 	}
+	appendFilesystemResult(res, out)
+}
+
+func appendFilesystemResult(res *Result, out filescan.Result) {
 	res.Stats.ScannedFiles = out.Files
 	for _, p := range out.Problems {
 		res.Warnings = append(res.Warnings, Warning{
@@ -64,12 +69,19 @@ func ruleIDs(id string) []string {
 }
 
 // FilesystemScan runs only the filesystem check and returns a Result suitable
-// for the shared reporters. Used by `omni-audit filescan`.
+// for the shared reporters. Used by `omni-audit filescan`. A missing or
+// unreadable root is returned as an error (exit 2), matching discover.Walk.
 func FilesystemScan(root string, opts Options) (*Result, error) {
 	start := time.Now()
-	opts.Filesystem = true
+	out, err := filescan.Scan(root, filescan.Options{
+		Exclude:      opts.Exclude,
+		CustomHashes: opts.CustomHashes,
+	})
+	if err != nil {
+		return nil, err
+	}
 	res := &Result{Findings: []Finding{}, Checks: []string{ReasonFilesystem}}
-	auditFilesystem(root, opts, res)
+	appendFilesystemResult(res, out)
 	finish(res, start)
 	return res, nil
 }

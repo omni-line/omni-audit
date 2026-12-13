@@ -13,16 +13,41 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
 	"strings"
 
-	"github.com/omni-line/omni-audit/internal/discover"
-	"github.com/omni-line/omni-audit/internal/manifest"
 	"github.com/omni-line/omni-audit/internal/match"
 )
+
+// SkipDirs are dependency caches and VCS metadata the filesystem walk does
+// not enter. Unlike discover.SkipDirs, vendor/dist/build/target/node_modules
+// are scanned so planted payloads there are still visible; those dirs are
+// only skipped for entropy scoring.
+var SkipDirs = map[string]struct{}{
+	"bower_components": {},
+	"jspm_packages":    {},
+	".bundle":          {},
+	".svn":             {},
+	".hg":              {},
+	"__pycache__":      {},
+	"site-packages":    {},
+	".eggs":            {},
+	".tox":             {},
+	".nox":             {},
+	".mypy_cache":      {},
+	".pytest_cache":    {},
+	".ruff_cache":      {},
+	".venv":            {},
+	"venv":             {},
+}
+
+// ErrTruncated marks a file whose content was only partly scanned.
+var ErrTruncated = errors.New("file exceeds content scan cap; hashed fully for IOCs, content checked on prefix only")
 
 // Finding kinds (stable JSON `kind` values).
 const (
@@ -198,32 +223,51 @@ func considerFile(root, realRoot, p string, visit visitFn, res *Result) error {
 	if !info.Mode().IsRegular() {
 		return nil
 	}
-	if info.Size() > MaxScanSize {
-		// Still hash with a capped read for IOC matches on the prefix? Skip
-		// large files entirely to keep scans bounded.
-		return nil
-	}
-	data, err := manifest.ReadFile(p)
+	sum, data, truncated, err := readAndHash(p, info.Size())
 	if err != nil {
-		if errors.Is(err, manifest.ErrTooLarge) {
-			return nil
-		}
 		res.Problems = append(res.Problems, Problem{Path: p, Err: err})
 		return nil
 	}
-	if len(data) > MaxScanSize {
-		data = data[:MaxScanSize]
+	if truncated {
+		res.Problems = append(res.Problems, Problem{Path: p, Err: ErrTruncated})
 	}
-	sum := sha256.Sum256(data)
-	visit(p, relSlash(root, p), data, hex.EncodeToString(sum[:]))
+	visit(p, relSlash(root, p), data, sum)
 	return nil
 }
+
+// readAndHash stream-hashes the whole file for IOC matching and returns up to
+// MaxScanSize bytes for content analysis. truncated is true when the file is
+// larger than the content cap.
+func readAndHash(p string, size int64) (sumHex string, data []byte, truncated bool, err error) {
+	f, err := os.Open(p)
+	if err != nil {
+		return "", nil, false, err
+	}
+	defer f.Close()
+	h := sha256.New()
+	data, err = io.ReadAll(io.LimitReader(f, MaxScanSize))
+	if err != nil {
+		return "", nil, false, err
+	}
+	if _, err := h.Write(data); err != nil {
+		return "", nil, false, err
+	}
+	rest, err := io.Copy(h, f)
+	if err != nil {
+		return "", nil, false, err
+	}
+	truncated = size > MaxScanSize || rest > 0
+	return hex.EncodeToString(h.Sum(nil)), data, truncated, nil
+}
+
+// ErrFileTooLarge describes the content scan cap for messages.
+var ErrFileTooLarge = fmt.Errorf("file exceeds %d MiB content scan cap", MaxScanSize>>20)
 
 func skipDir(name, rel string, opts Options) bool {
 	if name == ".git" {
 		return false // special-cased in walk
 	}
-	if _, ok := discover.SkipDirs[name]; ok {
+	if _, ok := SkipDirs[name]; ok {
 		return true
 	}
 	if opts.Exclude != nil && (opts.Exclude.Match(rel) || opts.Exclude.Match(name)) {

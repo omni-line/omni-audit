@@ -78,16 +78,19 @@ Flags:
 		fmt.Fprintf(stderr, "error: --exclude: %v\n", err)
 		return report.ExitError
 	}
-	man, err := integrity.Init(root, integrity.Options{Exclude: ex})
+	out := *outPath
+	if !filepath.IsAbs(out) {
+		out = filepath.Join(root, out)
+	}
+	man, err := integrity.Init(root, integrity.Options{
+		Exclude: ex,
+		SkipRel: relUnderRoot(root, out),
+	})
 	if err != nil {
 		fmt.Fprintf(stderr, "error: %v\n", err)
 		return report.ExitError
 	}
-	path := *outPath
-	if !filepath.IsAbs(path) {
-		path = filepath.Join(root, path)
-	}
-	f, err := os.Create(path)
+	f, err := os.Create(out)
 	if err != nil {
 		fmt.Fprintf(stderr, "error: %v\n", err)
 		return report.ExitError
@@ -97,7 +100,7 @@ Flags:
 		fmt.Fprintf(stderr, "error: %v\n", err)
 		return report.ExitError
 	}
-	fmt.Fprintf(stdout, "wrote %s (%d files)\n", path, len(man.Entries))
+	fmt.Fprintf(stdout, "wrote %s (%d files)\n", out, len(man.Entries))
 	return report.ExitOK
 }
 
@@ -210,9 +213,10 @@ Flags:
 		fmt.Fprintf(stderr, "error: %v\n", err)
 		return report.ExitError
 	}
-	// Exclude the manifest file itself from the live tree comparison when it
-	// lives under root (Init already omits the default name).
-	diffs, err := integrity.Check(root, baseline, integrity.Options{Exclude: ex})
+	diffs, err := integrity.Check(root, baseline, integrity.Options{
+		Exclude: ex,
+		SkipRel: relUnderRoot(root, manFile),
+	})
 	if err != nil {
 		fmt.Fprintf(stderr, "error: %v\n", err)
 		return report.ExitError
@@ -244,7 +248,26 @@ func integrityUsage(w io.Writer) {
   omni-audit integrity check [path] [flags]
 
 Generate or verify a deterministic SHA-256 baseline of a directory tree.
-Skips dependency caches, VCS, and build output (same defaults as discover),
-plus any --exclude patterns. Works offline without a .git directory.
+Skips VCS metadata and language caches (not vendor/dist/build/node_modules),
+plus any --exclude patterns. The manifest file itself is omitted by exact
+path when it lives under the scan root. Works offline without a .git directory.
 `)
+}
+
+// relUnderRoot returns path relative to root with slash separators when path
+// resolves inside root; otherwise "".
+func relUnderRoot(root, path string) string {
+	absRoot, err := filepath.Abs(root)
+	if err != nil {
+		return ""
+	}
+	absPath, err := filepath.Abs(path)
+	if err != nil {
+		return ""
+	}
+	rel, err := filepath.Rel(absRoot, absPath)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return ""
+	}
+	return filepath.ToSlash(rel)
 }

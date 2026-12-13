@@ -124,7 +124,7 @@ func TestDeterministicOrder(t *testing.T) {
 	}
 }
 
-func TestSkipsGitAndNodeModules(t *testing.T) {
+func TestSkipsGitButHashesNodeModules(t *testing.T) {
 	root := t.TempDir()
 	write(t, filepath.Join(root, "app.go"), "package main")
 	write(t, filepath.Join(root, ".git", "objects", "x"), "obj")
@@ -133,7 +133,62 @@ func TestSkipsGitAndNodeModules(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(man.Entries) != 1 || man.Entries[0].Path != "app.go" {
+	paths := map[string]bool{}
+	for _, e := range man.Entries {
+		paths[e.Path] = true
+	}
+	if !paths["app.go"] || !paths["node_modules/pkg/index.js"] {
 		t.Fatalf("entries=%+v", man.Entries)
+	}
+	if paths[".git/objects/x"] {
+		t.Fatal(".git should be skipped")
+	}
+}
+
+func TestSkipRelExactPath(t *testing.T) {
+	root := t.TempDir()
+	write(t, filepath.Join(root, "a.txt"), "a")
+	write(t, filepath.Join(root, "baseline.txt"), "manifest")
+	write(t, filepath.Join(root, "uploads", ".omni-audit-integrity"), "planted")
+	man, err := integrity.Init(root, integrity.Options{SkipRel: "baseline.txt"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	paths := map[string]bool{}
+	for _, e := range man.Entries {
+		paths[e.Path] = true
+	}
+	if paths["baseline.txt"] {
+		t.Fatal("SkipRel baseline.txt should be omitted")
+	}
+	if !paths["uploads/.omni-audit-integrity"] {
+		t.Fatal("other .omni-audit-integrity paths must still be hashed")
+	}
+}
+
+func TestPathEscapingRoundTrip(t *testing.T) {
+	root := t.TempDir()
+	write(t, filepath.Join(root, "#notes.txt"), "secret")
+	man, err := integrity.Init(root, integrity.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	if err := integrity.WriteManifest(&buf, man); err != nil {
+		t.Fatal(err)
+	}
+	parsed, err := integrity.ReadManifest(&buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(parsed.Entries) != 1 || parsed.Entries[0].Path != "#notes.txt" {
+		t.Fatalf("parsed=%+v", parsed.Entries)
+	}
+	diffs, err := integrity.Check(root, parsed, integrity.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(diffs) != 0 {
+		t.Fatalf("round-trip diffs=%+v", diffs)
 	}
 }

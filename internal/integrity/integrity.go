@@ -16,8 +16,9 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
-	"github.com/omni-line/omni-audit/internal/discover"
+	"github.com/omni-line/omni-audit/internal/filescan"
 	"github.com/omni-line/omni-audit/internal/match"
 )
 
@@ -64,6 +65,9 @@ type Options struct {
 	Exclude *match.Matcher
 	// IncludeGit when true also hashes under .git (default false; .git is skipped).
 	IncludeGit bool
+	// SkipRel is the slash-separated relative path of the manifest file itself
+	// when it lives under the scanned root. Only that exact path is omitted.
+	SkipRel string
 }
 
 // Init walks root and returns a deterministic Manifest.
@@ -80,7 +84,8 @@ func Init(root string, opts Options) (Manifest, error) {
 	}, nil
 }
 
-// WriteManifest writes m in the stable text format.
+// WriteManifest writes m in the stable text format. Paths are escaped so a
+// leading '#' or embedded tab/newline cannot break parsing.
 func WriteManifest(w io.Writer, m Manifest) error {
 	bw := bufio.NewWriter(w)
 	fmt.Fprintf(bw, "# %s\n", ManifestVersion)
@@ -88,29 +93,31 @@ func WriteManifest(w io.Writer, m Manifest) error {
 		fmt.Fprintf(bw, "# generated: %s\n", m.Generated.UTC().Format(time.RFC3339))
 	}
 	if m.RootHint != "" {
-		fmt.Fprintf(bw, "# root: %s\n", m.RootHint)
+		fmt.Fprintf(bw, "# root: %s\n", escapeField(m.RootHint))
 	}
 	fmt.Fprintln(bw, "# path<TAB>sha256<TAB>size")
 	for _, e := range m.Entries {
-		if _, err := fmt.Fprintf(bw, "%s\t%s\t%d\n", e.Path, e.Hash, e.Size); err != nil {
+		if _, err := fmt.Fprintf(bw, "%s\t%s\t%d\n", escapeField(e.Path), e.Hash, e.Size); err != nil {
 			return err
 		}
 	}
 	return bw.Flush()
 }
 
-// ReadManifest parses a baseline written by WriteManifest.
+// ReadManifest parses a baseline written by WriteManifest. '#' comments are
+// only recognized in the header block (before the first data line).
 func ReadManifest(r io.Reader) (Manifest, error) {
 	var m Manifest
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 0, 64*1024), 4<<20)
+	inHeader := true
 	for sc.Scan() {
 		line := sc.Text()
 		trim := strings.TrimSpace(line)
 		if trim == "" {
 			continue
 		}
-		if strings.HasPrefix(trim, "#") {
+		if inHeader && strings.HasPrefix(trim, "#") {
 			body := strings.TrimSpace(strings.TrimPrefix(trim, "#"))
 			switch {
 			case strings.HasPrefix(body, ManifestVersion) || body == ManifestVersion:
@@ -121,23 +128,32 @@ func ReadManifest(r io.Reader) (Manifest, error) {
 					m.Generated = t
 				}
 			case strings.HasPrefix(body, "root:"):
-				m.RootHint = strings.TrimSpace(strings.TrimPrefix(body, "root:"))
+				root, err := unescapeField(strings.TrimSpace(strings.TrimPrefix(body, "root:")))
+				if err != nil {
+					return Manifest{}, fmt.Errorf("integrity: bad root field: %w", err)
+				}
+				m.RootHint = root
 			}
 			continue
 		}
+		inHeader = false
 		parts := strings.Split(line, "\t")
 		if len(parts) != 3 {
 			return Manifest{}, fmt.Errorf("integrity: bad manifest line %q", line)
 		}
+		p, err := unescapeField(parts[0])
+		if err != nil {
+			return Manifest{}, fmt.Errorf("integrity: bad path %q: %w", parts[0], err)
+		}
 		var size int64
 		if _, err := fmt.Sscanf(parts[2], "%d", &size); err != nil {
-			return Manifest{}, fmt.Errorf("integrity: bad size on %q: %w", parts[0], err)
+			return Manifest{}, fmt.Errorf("integrity: bad size on %q: %w", p, err)
 		}
 		hash := strings.ToLower(parts[1])
 		if len(hash) != 64 {
-			return Manifest{}, fmt.Errorf("integrity: bad hash for %q", parts[0])
+			return Manifest{}, fmt.Errorf("integrity: bad hash for %q", p)
 		}
-		m.Entries = append(m.Entries, Entry{Path: parts[0], Hash: hash, Size: size})
+		m.Entries = append(m.Entries, Entry{Path: p, Hash: hash, Size: size})
 	}
 	if err := sc.Err(); err != nil {
 		return Manifest{}, err
@@ -163,19 +179,19 @@ func Check(root string, baseline Manifest, opts Options) ([]Diff, error) {
 		got[e.Path] = e
 	}
 	var diffs []Diff
-	for path, e := range got {
-		prev, ok := want[path]
+	for p, e := range got {
+		prev, ok := want[p]
 		if !ok {
-			diffs = append(diffs, Diff{Kind: KindAdded, Path: path, Actual: e.Hash, Size: e.Size})
+			diffs = append(diffs, Diff{Kind: KindAdded, Path: p, Actual: e.Hash, Size: e.Size})
 			continue
 		}
 		if prev.Hash != e.Hash {
-			diffs = append(diffs, Diff{Kind: KindModified, Path: path, Expected: prev.Hash, Actual: e.Hash, Size: e.Size})
+			diffs = append(diffs, Diff{Kind: KindModified, Path: p, Expected: prev.Hash, Actual: e.Hash, Size: e.Size})
 		}
 	}
-	for path, e := range want {
-		if _, ok := got[path]; !ok {
-			diffs = append(diffs, Diff{Kind: KindDeleted, Path: path, Expected: e.Hash, Size: e.Size})
+	for p, e := range want {
+		if _, ok := got[p]; !ok {
+			diffs = append(diffs, Diff{Kind: KindDeleted, Path: p, Expected: e.Hash, Size: e.Size})
 		}
 	}
 	sort.Slice(diffs, func(i, j int) bool {
@@ -192,13 +208,15 @@ func hashTree(root string, opts Options) ([]Entry, error) {
 	if err != nil {
 		return nil, err
 	}
+	skipRel := path.Clean("/" + strings.TrimPrefix(opts.SkipRel, "./"))
+	skipRel = strings.TrimPrefix(skipRel, "/")
 	var entries []Entry
 	err = filepath.WalkDir(root, func(p string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			if p == root {
 				return walkErr
 			}
-			return nil // skip unreadable leaves
+			return nil
 		}
 		rel := relSlash(root, p)
 		if p != root && d.IsDir() {
@@ -206,13 +224,12 @@ func hashTree(root string, opts Options) ([]Entry, error) {
 			if !opts.IncludeGit && name == ".git" {
 				return filepath.SkipDir
 			}
-			if _, skip := discover.SkipDirs[name]; skip && name != ".git" {
+			if _, skip := filescan.SkipDirs[name]; skip {
 				return filepath.SkipDir
 			}
 			if opts.Exclude != nil && (opts.Exclude.Match(rel) || opts.Exclude.Match(name)) {
 				return filepath.SkipDir
 			}
-			// Never include the baseline file's parent specials beyond excludes.
 			return nil
 		}
 		if d.IsDir() {
@@ -221,8 +238,7 @@ func hashTree(root string, opts Options) ([]Entry, error) {
 		if opts.Exclude != nil && (opts.Exclude.Match(rel) || opts.Exclude.Match(d.Name())) {
 			return nil
 		}
-		// Skip the baseline file itself when named the default.
-		if path.Base(rel) == DefaultManifestName || strings.HasSuffix(rel, "/"+DefaultManifestName) {
+		if skipRel != "" && rel == skipRel {
 			return nil
 		}
 		info, err := os.Lstat(p)
@@ -273,6 +289,72 @@ func hashFile(p string) (string, int64, error) {
 		return "", 0, err
 	}
 	return hex.EncodeToString(h.Sum(nil)), n, nil
+}
+
+func escapeField(s string) string {
+	if !strings.HasPrefix(s, "#") && !strings.ContainsAny(s, "\\\t\n\r") {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s) + 8)
+	for i := 0; i < len(s); i++ {
+		switch c := s[i]; c {
+		case '\\':
+			b.WriteString(`\\`)
+		case '\t':
+			b.WriteString(`\t`)
+		case '\n':
+			b.WriteString(`\n`)
+		case '\r':
+			b.WriteString(`\r`)
+		case '#':
+			if i == 0 {
+				b.WriteString(`\#`)
+			} else {
+				b.WriteByte('#')
+			}
+		default:
+			b.WriteByte(c)
+		}
+	}
+	return b.String()
+}
+
+func unescapeField(s string) (string, error) {
+	if !strings.Contains(s, `\`) {
+		return s, nil
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		if s[i] != '\\' {
+			b.WriteByte(s[i])
+			continue
+		}
+		i++
+		if i >= len(s) {
+			return "", errors.New("trailing backslash")
+		}
+		switch s[i] {
+		case '\\':
+			b.WriteByte('\\')
+		case 't':
+			b.WriteByte('\t')
+		case 'n':
+			b.WriteByte('\n')
+		case 'r':
+			b.WriteByte('\r')
+		case '#':
+			b.WriteByte('#')
+		default:
+			return "", fmt.Errorf("unknown escape \\%c", s[i])
+		}
+	}
+	out := b.String()
+	if !utf8.ValidString(out) {
+		return "", errors.New("invalid UTF-8 after unescape")
+	}
+	return out, nil
 }
 
 func relSlash(root, p string) string {

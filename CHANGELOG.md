@@ -9,8 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Offline local filesystem malware / injection scanner (`omni-audit filescan`, or `--filescan` / `--only filesystem` on a tree scan; `reason=filesystem`, SARIF rule `OA007`). Layers: SHA-256 IOCs (embedded catalog plus `--custom-hashes`), declarative webshell/miner signatures, context-aware PHP/JS/Python/Shell/CI patterns that require obfuscation or untrusted input plus a dangerous sink, magic-byte vs extension mismatches, Trojan Source / invisible Unicode, and high-entropy lines next to sinks (skipping `dist/`, `build/`, `*.min.js`, lockfiles). Symlink-outside-root protection and a 2 MiB content cap match the rest of the tool
-- Directory integrity baselines: `omni-audit integrity init` writes a deterministic SHA-256 manifest; `omni-audit integrity check` reports added, modified, and deleted files as `reason=integrity` (SARIF rule `OA008`), respecting standard skip dirs and `--exclude`
+- Offline local filesystem malware / injection scanner (`omni-audit filescan`, or `--filescan` / `--only filesystem` on a tree scan; `reason=filesystem`, SARIF rule `OA007`). Layers: SHA-256 IOCs (embedded catalog plus `--custom-hashes`), declarative webshell/miner signatures, context-aware PHP/JS/Python/Shell/CI patterns that require obfuscation or untrusted input plus a dangerous sink, magic-byte vs extension mismatches, Trojan Source / bidirectional Unicode, and high-entropy lines next to sinks (entropy skips `dist/`/`build/`/`vendor/`/`node_modules/`/`*.min.js`/lockfiles; those trees are still scanned for signatures and patterns). Large files are fully hashed for IOCs with a 2 MiB content prefix; a missing root exits 2
+- Directory integrity baselines: `omni-audit integrity init` writes a deterministic SHA-256 manifest; `omni-audit integrity check` reports added, modified, and deleted files as `reason=integrity` (SARIF rule `OA008`). The manifest is omitted by exact path; paths are escaped for `#`/tabs; VCS/caches are skipped but `vendor`/`dist`/`node_modules` are included
 
 ## [0.14.1] — 2026-12-12
 

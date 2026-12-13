@@ -15,18 +15,18 @@ const (
 )
 
 var (
-	// PHP
-	rePHPSink   = regexp.MustCompile(`(?i)\b(?:eval|assert|create_function|preg_replace)\s*\(`)
-	rePHPPregE  = regexp.MustCompile(`(?i)preg_replace\s*\(\s*['"][^'"]*/[a-z]*e`)
+	// PHP — preg_replace alone is not a sink; only the deprecated /e modifier is.
+	rePHPSink   = regexp.MustCompile(`(?i)\b(?:eval|assert|create_function)\s*\(`)
+	rePHPPregE  = regexp.MustCompile(`(?i)preg_replace\s*\(`)
 	rePHPDecode = regexp.MustCompile(`(?i)\b(?:base64_decode|gzinflate|gzuncompress|gzdecode|str_rot13|rawurldecode|convert_uudecode)\s*\(`)
-	rePHPInput  = regexp.MustCompile(`(?i)\$_(?:GET|POST|REQUEST|COOKIE|SERVER)\b`)
+	rePHPInput  = regexp.MustCompile(`(?i)\$_(?:GET|POST|REQUEST|COOKIE)\b`)
 	rePHPExec   = regexp.MustCompile(`(?i)\b(?:system|exec|shell_exec|passthru|proc_open|popen|pcntl_exec)\s*\(`)
 
-	// JS / TS
-	reJSDyn     = regexp.MustCompile(`(?:\beval\s*\(|new\s+Function\s*\(|\bFunction\s*\()`)
-	reJSDecode  = regexp.MustCompile(`(?i)(?:\batob\s*\(|Buffer\.from\s*\([^)]*['"]base64['"]|\\x[0-9a-f]{2}|\\u[0-9a-f]{4})`)
+	// JS / TS — require child_process or a non-method exec/spawn; plain \u escapes are not decoding.
+	reJSDyn     = regexp.MustCompile(`(?:\beval\s*\(|new\s+Function\s*\(|(?:^|[^.\w])Function\s*\()`)
+	reJSDecode  = regexp.MustCompile(`(?i)(?:\batob\s*\(|Buffer\.from\s*\([^)]*['"]base64['"])`)
 	reJSDecode2 = regexp.MustCompile(`(?i)Buffer\.from\s*\(`)
-	reJSExec    = regexp.MustCompile(`(?:\bexec(?:Sync|File)?\s*\(|\bspawn(?:Sync)?\s*\(|child_process|require\s*\(\s*['"]child_process['"]\s*\))`)
+	reJSExec    = regexp.MustCompile(`(?:child_process|require\s*\(\s*['"]child_process['"]\s*\)|(?:^|[^.\w])(?:exec(?:Sync|File)?|spawn(?:Sync)?)\s*\()`)
 	reJSShell   = regexp.MustCompile(`(?i)(?:curl|wget|powershell|cmd(?:\.exe)?\s+/c|\|\s*(?:bash|sh)\b)`)
 	reJSCred    = regexp.MustCompile(`(?i)(?:\.npmrc|\.git-credentials|\bid_rsa\b|(?:~|/|\\)\.ssh(?:/|\\|$)|(?:~|/|\\)\.aws(?:/|\\|$)|['"\x60](?:\./)?\.env['"\x60]|(?:~|/|\\)\.env\b|\b(?:NPM_TOKEN|NODE_AUTH_TOKEN|AWS_SECRET_ACCESS_KEY|AWS_ACCESS_KEY_ID|GITHUB_TOKEN|GH_TOKEN)\b)`)
 	reJSNet     = regexp.MustCompile(`(?i)(?:https?://|\bfetch\s*\(|\bhttps?\.request\s*\(|\bhttp\.get\s*\(|\bnet\.connect\s*\(|\baxios\b|\bXMLHttpRequest\b)`)
@@ -57,20 +57,90 @@ const (
 )
 
 func matchPatterns(rel string, data []byte) []Hit {
+	var hits []Hit
+	if hit := uploadScriptHit(rel); hit != nil {
+		hits = append(hits, *hit)
+	}
 	lang := classifyLang(rel)
 	if lang == langNone && !isGitHook(rel) {
-		return nil
+		return hits
 	}
 	if !utf8.Valid(data) {
 		data = []byte(strings.ToValidUTF8(string(data), ""))
 	}
 	lines := strings.Split(string(data), "\n")
-	var hits []Hit
 	hits = append(hits, correlatePatterns(rel, lines, lang)...)
-	if hit := uploadScriptHit(rel); hit != nil {
-		hits = append(hits, *hit)
-	}
 	return hits
+}
+
+// phpPregReplaceE reports whether line uses preg_replace with the /e modifier
+// after the closing delimiter (not a pattern body that merely ends in "e").
+func phpPregReplaceE(line string) bool {
+	loc := rePHPPregE.FindStringIndex(line)
+	if loc == nil {
+		return false
+	}
+	rest := line[loc[1]:]
+	rest = strings.TrimLeft(rest, " \t")
+	if rest == "" {
+		return false
+	}
+	quote := rest[0]
+	if quote != '\'' && quote != '"' {
+		return false
+	}
+	pat, ok := readQuoted(rest)
+	if !ok {
+		return false
+	}
+	return patternHasEModifier(pat)
+}
+
+func readQuoted(s string) (string, bool) {
+	if len(s) < 2 {
+		return "", false
+	}
+	q := s[0]
+	var b strings.Builder
+	for i := 1; i < len(s); i++ {
+		c := s[i]
+		if c == '\\' && i+1 < len(s) {
+			b.WriteByte(s[i+1])
+			i++
+			continue
+		}
+		if c == q {
+			return b.String(), true
+		}
+		b.WriteByte(c)
+	}
+	return "", false
+}
+
+func patternHasEModifier(pat string) bool {
+	if len(pat) < 2 {
+		return false
+	}
+	delim := pat[0]
+	// Find the last unescaped delimiter; modifiers follow.
+	end := -1
+	for i := 1; i < len(pat); i++ {
+		if pat[i] != delim {
+			continue
+		}
+		bs := 0
+		for j := i - 1; j >= 0 && pat[j] == '\\'; j-- {
+			bs++
+		}
+		if bs%2 == 0 {
+			end = i
+		}
+	}
+	if end < 0 || end+1 >= len(pat) {
+		return false
+	}
+	mods := strings.ToLower(pat[end+1:])
+	return strings.ContainsRune(mods, 'e')
 }
 
 func classifyLang(rel string) fileLang {
@@ -137,14 +207,18 @@ func correlateWindowed(rel string, lines []string, lineOffset int, lang fileLang
 		n := lineOffset + i + 1
 		switch lang {
 		case langPHP:
-			if rePHPSink.MatchString(line) || rePHPPregE.MatchString(line) {
+			if rePHPSink.MatchString(line) {
 				phpSink = true
 				if phpSinkLine == 0 {
 					phpSinkLine = n
 				}
 			}
-			if rePHPPregE.MatchString(line) {
+			if phpPregReplaceE(line) {
 				phpPregE = true
+				phpSink = true
+				if phpSinkLine == 0 {
+					phpSinkLine = n
+				}
 			}
 			if rePHPDecode.MatchString(line) {
 				phpDecode = true

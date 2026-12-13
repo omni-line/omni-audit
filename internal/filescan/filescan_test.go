@@ -1,6 +1,7 @@
 package filescan_test
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"os"
@@ -320,7 +321,7 @@ func TestExclude(t *testing.T) {
 	}
 }
 
-func TestSkipNodeModules(t *testing.T) {
+func TestScansNodeModulesForPayloads(t *testing.T) {
 	root := t.TempDir()
 	write(t, filepath.Join(root, "node_modules", "evil", "x.js"), `
 eval(Buffer.from('YQ==', 'base64').toString());
@@ -329,7 +330,110 @@ eval(Buffer.from('YQ==', 'base64').toString());
 	if err != nil {
 		t.Fatal(err)
 	}
+	if kinds(res)[filescan.KindJSEval] == 0 {
+		t.Fatalf("node_modules payloads should be scanned: %v", kinds(res))
+	}
+}
+
+func TestMissingRootErrors(t *testing.T) {
+	_, err := filescan.Scan(filepath.Join(t.TempDir(), "no-such"), filescan.Options{})
+	if err == nil {
+		t.Fatal("expected error for missing root")
+	}
+}
+
+func TestPHPSanitizeNegative(t *testing.T) {
+	root := t.TempDir()
+	write(t, filepath.Join(root, "search.php"), `<?php
+$q = preg_replace('/[^a-z]/', '', $_GET['q']);
+`)
+	res, err := filescan.Scan(root, filescan.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(res.Hits) != 0 {
-		t.Fatalf("node_modules should be skipped: %+v", res.Hits)
+		t.Fatalf("benign preg_replace flagged: %+v", res.Hits)
+	}
+}
+
+func TestJSRegExpExecNegative(t *testing.T) {
+	root := t.TempDir()
+	write(t, filepath.Join(root, "utils.ts"), `
+export function strip(s: string) {
+  const m = /[\u0300-\u036f]/g.exec(s);
+  return m;
+}
+`)
+	res, err := filescan.Scan(root, filescan.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Hits) != 0 {
+		t.Fatalf("RegExp.exec flagged: %+v", res.Hits)
+	}
+}
+
+func TestPersianZWNJNegative(t *testing.T) {
+	root := t.TempDir()
+	write(t, filepath.Join(root, "fa.json"), "{\"hi\":\"\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645\"}")
+	res, err := filescan.Scan(root, filescan.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if kinds(res)[filescan.KindTrojanSource] != 0 {
+		t.Fatalf("Persian ZWNJ flagged: %+v", res.Hits)
+	}
+}
+
+func TestREADMEPHPNegative(t *testing.T) {
+	root := t.TempDir()
+	write(t, filepath.Join(root, "README.md"), "# Example\n\n```php\n<?php echo 1;\n```\n")
+	res, err := filescan.Scan(root, filescan.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if kinds(res)[filescan.KindMagicMismatch] != 0 {
+		t.Fatalf("README php sample flagged: %+v", res.Hits)
+	}
+}
+
+func TestUploadJSPPositive(t *testing.T) {
+	root := t.TempDir()
+	write(t, filepath.Join(root, "uploads", "cmd.jsp"), `<% Runtime.getRuntime().exec(request.getParameter("c")); %>`)
+	res, err := filescan.Scan(root, filescan.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if kinds(res)[filescan.KindUploadScript] == 0 {
+		t.Fatalf("expected upload_script for jsp: %v", kinds(res))
+	}
+}
+
+func TestLargeFileHashedForIOC(t *testing.T) {
+	root := t.TempDir()
+	// Build a file larger than MaxScanSize with a known full-file hash.
+	body := make([]byte, 0, filescan.MaxScanSize+4)
+	body = append(body, 0x7f, 'E', 'L', 'F')
+	body = append(body, bytes.Repeat([]byte{0x41}, filescan.MaxScanSize)...)
+	path := filepath.Join(root, "logo.png")
+	if err := os.WriteFile(path, body, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(body)
+	res, err := filescan.Scan(root, filescan.Options{
+		CustomHashes: map[string]struct{}{hex.EncodeToString(sum[:]): {}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	k := kinds(res)
+	if k[filescan.KindHashIOC] == 0 {
+		t.Fatalf("expected hash_ioc on large file, got %v", k)
+	}
+	if k[filescan.KindMagicMismatch] == 0 {
+		t.Fatalf("expected magic_mismatch on large ELF-as-png, got %v", k)
+	}
+	if len(res.Problems) == 0 {
+		t.Fatal("expected truncated-file problem")
 	}
 }
