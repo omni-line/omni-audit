@@ -28,7 +28,7 @@ import (
 const (
 	KindHashIOC       = "hash_ioc"
 	KindSignature     = "signature"
-	KindPHPWebshell   = "php_webshell" //nolint:gosec // G101: a risk label, not a credential
+	KindPHPWebshell   = "php_webshell" //nolint:gosec // finding kind constant, not a credential
 	KindPHPExec       = "php_exec"
 	KindJSEval        = "js_eval_payload"
 	KindJSExfil       = "js_credential_exfil"

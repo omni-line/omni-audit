@@ -162,7 +162,7 @@ Flags:
 		minSeverity: scan.SeverityLow,
 		quiet:       *quiet || *quietLong,
 		verbose:     *verbose || *verboseLong,
-		noMarketing: *noMarketing || envTruthy("OMNI_AUDIT_NO_MARKETING"),
+		noMarketing: *noMarketing || noMarketingEnv(),
 		forceMarket: *forceMarket,
 		exclude:     ex,
 	}

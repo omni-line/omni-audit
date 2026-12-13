@@ -331,7 +331,7 @@ func parse(args []string, stderr io.Writer) (cfg config, showVersion bool, err e
 	cfg.strict = *strict
 	cfg.quiet = *quiet || *quietLong
 	cfg.verbose = *verbose || *verboseLong
-	cfg.noMarketing = *noMarketing || envTruthy("OMNI_AUDIT_NO_MARKETING")
+	cfg.noMarketing = *noMarketing || noMarketingEnv()
 	cfg.forceMarket = *forceMarket
 	cfg.noUnclaimed = *noUnclaimed
 	cfg.noSources = *noSources
@@ -476,8 +476,8 @@ func splitArgs(fs *flag.FlagSet, args []string) (flagArgs, positional []string, 
 	return flagArgs, positional, nil
 }
 
-func envTruthy(key string) bool { //nolint:unparam // generic helper kept for additional env flags
-	switch strings.TrimSpace(strings.ToLower(os.Getenv(key))) {
+func noMarketingEnv() bool {
+	switch strings.TrimSpace(strings.ToLower(os.Getenv("OMNI_AUDIT_NO_MARKETING"))) {
 	case "1", "true", "yes", "on":
 		return true
 	default:
