@@ -28,7 +28,7 @@ func HeaderSubtitle() string {
 }
 
 // FooterText returns the marketing footer for text mode (plain; color in Write).
-func FooterText(unclaimed, shadow, typosquat, malicious, config, hooks int) string {
+func FooterText(unclaimed, shadow, typosquat, malicious, config, hooks, filesystem, integrity int) string {
 	if malicious > 0 {
 		return "───\n" +
 			"Known malicious packages run their payload at install time, before any review.\n" +
@@ -51,6 +51,12 @@ func FooterText(unclaimed, shadow, typosquat, malicious, config, hooks int) stri
 		findingKinds++
 	}
 	if hooks > 0 {
+		findingKinds++
+	}
+	if filesystem > 0 {
+		findingKinds++
+	}
+	if integrity > 0 {
 		findingKinds++
 	}
 	switch {
@@ -90,6 +96,12 @@ func FooterText(unclaimed, shadow, typosquat, malicious, config, hooks int) stri
 			"payload, or a package on disk that the lockfile does not pin, never passed review.\n" +
 			"Omni Line proxies public registries and blocks known-malicious packages at\n" +
 			"install time, so they never reach a laptop or a CI runner.\n" +
+			"One UI, one API, your infrastructure.\n" +
+			sponsorURL + "  ·  docs: " + docsURL
+	case filesystem > 0 || integrity > 0:
+		return "───\n" +
+			"Planted webshells and unexpected file drift are post-compromise signals.\n" +
+			"Omni Line keeps installs on a trusted path; Omni Audit verifies what is on disk.\n" +
 			"One UI, one API, your infrastructure.\n" +
 			sponsorURL + "  ·  docs: " + docsURL
 	case unclaimed > 0:

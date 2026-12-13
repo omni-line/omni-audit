@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/omni-line/omni-audit/internal/ecosystem"
+	"github.com/omni-line/omni-audit/internal/filescan"
 	"github.com/omni-line/omni-audit/internal/lockfile"
 	"github.com/omni-line/omni-audit/internal/match"
 	"github.com/omni-line/omni-audit/internal/registry"
@@ -68,6 +69,8 @@ type config struct {
 	noMalicious   bool
 	noConfig      bool
 	noInstallHook bool
+	filescan      bool
+	customHashes  map[string]struct{}
 	installed     bool
 	maxDistance   int
 	allow         map[string]struct{}
@@ -85,13 +88,20 @@ type config struct {
 var errHelp = errors.New("help requested")
 
 // Run executes the CLI and returns a process exit code. SIGINT and SIGTERM
-// cancel in-flight registry checks. The first argument "check" selects name
-// checks (`omni-audit check --ecosystem npm <package>`).
+// cancel in-flight registry checks. The first argument selects a subcommand:
+// "check", "filescan", or "integrity".
 func Run(args []string, stdout, stderr io.Writer) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if len(args) > 0 && args[0] == "check" {
-		return runCheck(ctx, args[1:], stdout, stderr)
+	if len(args) > 0 {
+		switch args[0] {
+		case "check":
+			return runCheck(ctx, args[1:], stdout, stderr)
+		case "filescan":
+			return runFilescan(ctx, args[1:], stdout, stderr)
+		case "integrity":
+			return runIntegrity(args[1:], stdout, stderr)
+		}
 	}
 	return run(ctx, args, stdout, stderr)
 }
@@ -151,6 +161,8 @@ func scanOptions(cfg config, prober *registry.Prober) scan.Options {
 		NoMalicious:    cfg.noMalicious,
 		NoConfig:       cfg.noConfig,
 		NoInstallHook:  cfg.noInstallHook,
+		Filesystem:     cfg.filescan,
+		CustomHashes:   cfg.customHashes,
 		Installed:      cfg.installed,
 		MaxDistance:    cfg.maxDistance,
 		Allow:          cfg.allow,
@@ -225,6 +237,8 @@ func parse(args []string, stderr io.Writer) (cfg config, showVersion bool, err e
 		noMalicious   = fs.Bool("no-malicious", false, "disable the offline known-malicious-package check (OpenSSF MAL- advisories)")
 		noConfig      = fs.Bool("no-registry-config", false, "disable the offline audit of package-manager config files (.npmrc, pip.conf, composer.json, Gemfile, …)")
 		noInstallHook = fs.Bool("no-install-hook", false, "disable the offline install-hook audit (lifecycle scripts, setup.py, .pth, and, with --installed, lockfile drift)")
+		doFilescan    = fs.Bool("filescan", false, "also run the offline local filesystem malware / injection scanner")
+		customHash    = fs.String("custom-hashes", "", "with --filescan: file of extra SHA-256 IOCs (one hex digest per line)")
 		installed     = fs.Bool("installed", false, "also scan installed trees (node_modules, virtualenvs) for install hooks and npm lockfile drift")
 		maxDistance   = fs.Int("distance", scan.DefaultTyposquatDistance, "maximum edit distance for typosquat matches (1 or 2)")
 		noScopePeers  = fs.Bool("no-scope-peers", false, "disable automatic namespace peer typosquat checks")
@@ -325,7 +339,15 @@ func parse(args []string, stderr io.Writer) (cfg config, showVersion bool, err e
 	cfg.noMalicious = *noMalicious
 	cfg.noConfig = *noConfig
 	cfg.noInstallHook = *noInstallHook
+	cfg.filescan = *doFilescan
 	cfg.installed = *installed
+	if path := strings.TrimSpace(*customHash); path != "" {
+		hashes, err := filescan.LoadCustomHashes(path)
+		if err != nil {
+			return cfg, false, fmt.Errorf("--custom-hashes: %w", err)
+		}
+		cfg.customHashes = hashes
+	}
 	if len(only) > 0 {
 		if cfg.noUnclaimed || cfg.noSources || cfg.noTyposquat || cfg.noMalicious || cfg.noConfig || cfg.noInstallHook {
 			return cfg, false, errors.New("--only cannot be combined with --no-unclaimed, --no-sources, --no-typosquat, --no-malicious, --no-registry-config, or --no-install-hook")
@@ -333,6 +355,9 @@ func parse(args []string, stderr io.Writer) (cfg config, showVersion bool, err e
 		if err := cfg.applyOnly(only); err != nil {
 			return cfg, false, err
 		}
+	}
+	if len(cfg.customHashes) > 0 {
+		cfg.filescan = true
 	}
 	cfg.maxDistance = *maxDistance
 	cfg.noScopePeers = *noScopePeers
@@ -376,6 +401,8 @@ func usage(fs *flag.FlagSet, w io.Writer) {
 	fmt.Fprint(w, `Usage:
   omni-audit [path] [flags]
   omni-audit check --ecosystem <name> <package> [package...] [flags]
+  omni-audit filescan [path] [flags]
+  omni-audit integrity init|check [path] [flags]
 
 Scan a project tree (or a single manifest) for dependency confusion,
 typosquatted names, known malicious packages, unexpected lockfile package
@@ -387,10 +414,15 @@ non-proxy registries, config that merges public and internal indexes, stores
 credentials in plain text, or disables TLS, and install scripts that download
 a payload, decode and execute code, or read credentials are reported as
 findings. --installed also scans node_modules and virtualenvs.
+--filescan also scans the tree for webshells, injection patterns, disguised
+binaries, and Trojan Source Unicode (or use the dedicated filescan command).
 
 check looks up proposed package names without walking a tree. Use it before
 adding a dependency. --agent prints a compact JSON decision (allow, block, or
 unknown) and a rename action when a typosquat is unambiguous.
+
+filescan runs only the offline local filesystem malware / injection scanner.
+integrity init writes a SHA-256 baseline; integrity check reports drift.
 
 Flags:
 `)
@@ -454,7 +486,7 @@ func envTruthy(key string) bool {
 }
 
 // checkNames are the --only values: the finding reasons, one per check.
-var checkNames = []string{scan.ReasonUnclaimed, scan.ReasonShadowRegistry, scan.ReasonTyposquat, scan.ReasonMalicious, scan.ReasonConfig, scan.ReasonInstallHook}
+var checkNames = []string{scan.ReasonUnclaimed, scan.ReasonShadowRegistry, scan.ReasonTyposquat, scan.ReasonMalicious, scan.ReasonConfig, scan.ReasonInstallHook, scan.ReasonFilesystem}
 
 // applyOnly disables every check not named in only.
 func (cfg *config) applyOnly(only []string) error {
@@ -476,5 +508,6 @@ func (cfg *config) applyOnly(only []string) error {
 	cfg.noMalicious = !on[scan.ReasonMalicious]
 	cfg.noConfig = !on[scan.ReasonConfig]
 	cfg.noInstallHook = !on[scan.ReasonInstallHook]
+	cfg.filescan = on[scan.ReasonFilesystem]
 	return nil
 }

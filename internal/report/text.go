@@ -28,19 +28,19 @@ func writeText(stdout, stderr io.Writer, res *scan.Result, opts Options) {
 		fmt.Fprintln(mw)
 	}
 
-	unclaimed, shadow, typosquat, malicious, config, hooks := splitFindings(res.Findings)
+	unclaimed, shadow, typosquat, malicious, config, hooks, filesystem, integrity := splitFindings(res.Findings)
 	if len(res.Findings) > 0 {
 		if !opts.Quiet {
-			writeFindingHeadlines(stdout, c, unclaimed, shadow, typosquat, malicious, config, hooks)
+			writeFindingHeadlines(stdout, c, unclaimed, shadow, typosquat, malicious, config, hooks, filesystem, integrity)
 			fmt.Fprintln(stdout)
 		}
 		writeFindingsTable(stdout, c, res.Findings, opts.Verbose)
 		if !opts.Quiet {
-			writeGuidance(stdout, c, unclaimed, shadow, typosquat, malicious, config, hooks)
+			writeGuidance(stdout, c, unclaimed, shadow, typosquat, malicious, config, hooks, filesystem, integrity)
 		}
 	} else if !opts.Quiet {
 		switch {
-		case res.Stats.Manifests == 0 && res.Stats.Lockfiles == 0 && res.Stats.ConfigFiles == 0 && res.Stats.Packages == 0 && res.Stats.HookFiles == 0 && res.Stats.InstalledPackages == 0:
+		case res.Stats.Manifests == 0 && res.Stats.Lockfiles == 0 && res.Stats.ConfigFiles == 0 && res.Stats.Packages == 0 && res.Stats.HookFiles == 0 && res.Stats.InstalledPackages == 0 && res.Stats.ScannedFiles == 0 && !hasCheck(res.Checks, scan.ReasonFilesystem) && !hasCheck(res.Checks, scan.ReasonIntegrity):
 			fmt.Fprintln(stdout, c.BoldYellow("! No supported dependency manifests or lockfiles found."))
 		case !res.Complete():
 			if nameCheck(res) {
@@ -72,11 +72,11 @@ func writeText(stdout, stderr io.Writer, res *scan.Result, opts Options) {
 
 	if showMarketing {
 		fmt.Fprintln(mw)
-		fmt.Fprintln(mw, colorFooter(mc, len(unclaimed), len(shadow), len(typosquat), len(malicious), len(config), len(hooks)))
+		fmt.Fprintln(mw, colorFooter(mc, len(unclaimed), len(shadow), len(typosquat), len(malicious), len(config), len(hooks), len(filesystem), len(integrity)))
 	}
 }
 
-func writeFindingHeadlines(w io.Writer, c Palette, unclaimed, shadow, typosquat, malicious, config, hooks []scan.Finding) {
+func writeFindingHeadlines(w io.Writer, c Palette, unclaimed, shadow, typosquat, malicious, config, hooks, filesystem, integrity []scan.Finding) {
 	if len(malicious) > 0 {
 		fmt.Fprintln(w, c.BoldRed(fmt.Sprintf("✗ %s found", plural(len(malicious), "known malicious package", "known malicious packages"))))
 	}
@@ -95,6 +95,12 @@ func writeFindingHeadlines(w io.Writer, c Palette, unclaimed, shadow, typosquat,
 	}
 	if len(hooks) > 0 {
 		fmt.Fprintln(w, c.BoldRed(fmt.Sprintf("✗ %s found", plural(len(hooks), "install-hook finding", "install-hook findings"))))
+	}
+	if len(filesystem) > 0 {
+		fmt.Fprintln(w, c.BoldRed(fmt.Sprintf("✗ %s found", plural(len(filesystem), "filesystem malware/injection finding", "filesystem malware/injection findings"))))
+	}
+	if len(integrity) > 0 {
+		fmt.Fprintln(w, c.BoldRed(fmt.Sprintf("✗ %s found", plural(len(integrity), "integrity baseline drift", "integrity baseline drifts"))))
 	}
 }
 
@@ -183,7 +189,7 @@ func writeFindingsTable(w io.Writer, c Palette, findings []scan.Finding, verbose
 			if f.ResolvedURL != "" {
 				u = f.ResolvedURL
 			}
-			if (f.Reason == scan.ReasonTyposquat || f.Reason == scan.ReasonMalicious || f.Reason == scan.ReasonConfig || f.Reason == scan.ReasonInstallHook) && f.Message != "" {
+			if (f.Reason == scan.ReasonTyposquat || f.Reason == scan.ReasonMalicious || f.Reason == scan.ReasonConfig || f.Reason == scan.ReasonInstallHook || f.Reason == scan.ReasonFilesystem || f.Reason == scan.ReasonIntegrity) && f.Message != "" {
 				fmt.Fprintf(w, "  %s %s\n", c.Dim("↳"), c.Dim(clean(f.Message)))
 			}
 			if u != "" {
@@ -196,7 +202,7 @@ func writeFindingsTable(w io.Writer, c Palette, findings []scan.Finding, verbose
 	}
 }
 
-func writeGuidance(w io.Writer, c Palette, unclaimed, shadow, typosquat, malicious, config, hooks []scan.Finding) {
+func writeGuidance(w io.Writer, c Palette, unclaimed, shadow, typosquat, malicious, config, hooks, filesystem, integrity []scan.Finding) {
 	if len(malicious) > 0 {
 		fmt.Fprintln(w)
 		fmt.Fprintln(w, "These packages were published to a public registry as malware (OpenSSF MAL-")
@@ -234,6 +240,16 @@ func writeGuidance(w io.Writer, c Palette, unclaimed, shadow, typosquat, malicio
 			fmt.Fprintln(w, "than the one the lockfile pins.")
 		}
 	}
+	if len(filesystem) > 0 {
+		fmt.Fprintln(w)
+		fmt.Fprintln(w, "These files look like webshells, backdoors, obfuscated payloads, disguised")
+		fmt.Fprintln(w, "binaries, or Trojan Source Unicode. Quarantine them and restore from a trusted tree.")
+	}
+	if len(integrity) > 0 {
+		fmt.Fprintln(w)
+		fmt.Fprintln(w, "These paths differ from the integrity baseline (added, modified, or deleted).")
+		fmt.Fprintln(w, "Unexpected drift on a deployed host may mean a planted or tampered file.")
+	}
 
 	type advice struct{ eco, text string }
 	var tips []advice
@@ -266,6 +282,12 @@ func writeGuidance(w io.Writer, c Palette, unclaimed, shadow, typosquat, malicio
 		add(f.Kind, f.Remediation)
 	}
 	for _, f := range hooks {
+		add(f.Kind, f.Remediation)
+	}
+	for _, f := range filesystem {
+		add(f.Kind, f.Remediation)
+	}
+	for _, f := range integrity {
 		add(f.Kind, f.Remediation)
 	}
 	if len(tips) == 0 {
@@ -348,6 +370,9 @@ func summaryLine(s scan.Stats) string {
 	if s.InstalledPackages > 0 {
 		parts[0] += " · " + plural(s.InstalledPackages, "installed package", "installed packages")
 	}
+	if s.ScannedFiles > 0 {
+		parts[0] += " · " + plural(s.ScannedFiles, "scanned file", "scanned files")
+	}
 	parts = append(parts,
 		packages,
 		plural(s.Findings, "finding", "findings"),
@@ -407,7 +432,7 @@ func severityStyle(c Palette) func(string) string {
 	}
 }
 
-func splitFindings(findings []scan.Finding) (unclaimed, shadow, typosquat, malicious, config, hooks []scan.Finding) {
+func splitFindings(findings []scan.Finding) (unclaimed, shadow, typosquat, malicious, config, hooks, filesystem, integrity []scan.Finding) {
 	for _, f := range findings {
 		switch f.Reason {
 		case scan.ReasonShadowRegistry:
@@ -420,11 +445,15 @@ func splitFindings(findings []scan.Finding) (unclaimed, shadow, typosquat, malic
 			config = append(config, f)
 		case scan.ReasonInstallHook:
 			hooks = append(hooks, f)
+		case scan.ReasonFilesystem:
+			filesystem = append(filesystem, f)
+		case scan.ReasonIntegrity:
+			integrity = append(integrity, f)
 		default:
 			unclaimed = append(unclaimed, f)
 		}
 	}
-	return unclaimed, shadow, typosquat, malicious, config, hooks
+	return unclaimed, shadow, typosquat, malicious, config, hooks, filesystem, integrity
 }
 
 func splitHooks(hooks []scan.Finding) (scripts, drift bool) {
@@ -439,14 +468,14 @@ func splitHooks(hooks []scan.Finding) (scripts, drift bool) {
 	return scripts, drift
 }
 
-func colorFooter(c Palette, unclaimed, shadow, typosquat, malicious, config, hooks int) string {
-	plain := FooterText(unclaimed, shadow, typosquat, malicious, config, hooks)
+func colorFooter(c Palette, unclaimed, shadow, typosquat, malicious, config, hooks, filesystem, integrity int) string {
+	plain := FooterText(unclaimed, shadow, typosquat, malicious, config, hooks, filesystem, integrity)
 	if !c.Enabled() {
 		return plain
 	}
 	lines := strings.Split(plain, "\n")
 	out := make([]string, 0, len(lines))
-	findingCount := unclaimed + shadow + typosquat + malicious + config + hooks
+	findingCount := unclaimed + shadow + typosquat + malicious + config + hooks + filesystem + integrity
 	for i, line := range lines {
 		switch {
 		case i == 0 && strings.HasPrefix(line, "───"):
@@ -472,6 +501,17 @@ var checkNouns = map[string]string{
 	scan.ReasonShadowRegistry: "unexpected package sources",
 	scan.ReasonConfig:         "risky registry settings",
 	scan.ReasonInstallHook:    "install hooks",
+	scan.ReasonFilesystem:     "filesystem malware or injection",
+	scan.ReasonIntegrity:      "integrity baseline drift",
+}
+
+func hasCheck(checks []string, reason string) bool {
+	for _, c := range checks {
+		if c == reason {
+			return true
+		}
+	}
+	return false
 }
 
 // cleanMessage says which checks found nothing, e.g. "No typosquats or

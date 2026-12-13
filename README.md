@@ -4,7 +4,7 @@
 [![CI](https://github.com/omni-line/omni-audit/actions/workflows/ci.yml/badge.svg)](https://github.com/omni-line/omni-audit/actions/workflows/ci.yml)
 [![Powered by Omni Line](https://img.shields.io/badge/Powered%20by-Omni%20Line-FF4B4B?style=flat)](https://omniline.app/)
 
-**Omni Audit** is a fast, zero-config CLI that scans your project for **dependency confusion**, **typosquatting**, **known malicious packages**, **shadow registry** risk, **risky registry settings**, and **install-time payloads**. It discovers NPM, Composer, PyPI, Go, Cargo, RubyGems, Maven, Conan, and Docker Hub manifests, checks whether each declared name exists on the public registry, and reports names that are still **unclaimed**. It compares names to an embedded popular-package corpus for 1–2-edit near-misses, checks names and locked versions against the OpenSSF malicious-packages database, audits lockfile resolution URLs that pull from public registries instead of your internal proxy, and audits package-manager config files (`.npmrc`, `pip.conf`, `composer.json`, `Gemfile`, Dockerfiles, CI pipelines, …) for settings that let a public package replace an internal one.
+**Omni Audit** is a fast, zero-config CLI that scans your project for **dependency confusion**, **typosquatting**, **known malicious packages**, **shadow registry** risk, **risky registry settings**, **install-time payloads**, and (optionally) **local filesystem malware / injection** plus **directory integrity** drift. It discovers NPM, Composer, PyPI, Go, Cargo, RubyGems, Maven, Conan, and Docker Hub manifests, checks whether each declared name exists on the public registry, and reports names that are still **unclaimed**. It compares names to an embedded popular-package corpus for 1–2-edit near-misses, checks names and locked versions against the OpenSSF malicious-packages database, audits lockfile resolution URLs that pull from public registries instead of your internal proxy, and audits package-manager config files (`.npmrc`, `pip.conf`, `composer.json`, `Gemfile`, Dockerfiles, CI pipelines, …) for settings that let a public package replace an internal one.
 
 Distributed as a **standalone Go binary**. No Node or PHP runtime required.
 
@@ -87,6 +87,13 @@ omni-audit --agent --baseline .omni-audit-baseline.json
 
 # Skip names you own and fixture directories
 omni-audit --safe-namespace '@acme/*,acme/*' --exclude testdata,fixtures
+
+# Offline local filesystem malware / injection scan
+omni-audit filescan ./deployed-app --exclude testdata
+
+# Directory integrity baseline (offline)
+omni-audit integrity init ./release-dir
+omni-audit integrity check ./release-dir
 ```
 
 Example text output (colors when the terminal supports them):
@@ -151,6 +158,33 @@ https://omniline.app  ·  docs: https://omniline.app/docs
 8. Audits package-manager configuration files and reports risky settings as `reason=registry_config`, with the risk in `kind` (offline, no network; table below)
 9. Checks every lockfile resolution and every declared dependency against an embedded snapshot of [OpenSSF malicious-packages](https://github.com/ossf/malicious-packages) (`MAL-` advisories, via [mal-check](https://github.com/omni-line/mal-check)'s `pkg/maldb`) and reports matches as `reason=malicious`: `critical` when the locked version (or every version) is malware, `high` when only some versions are and the declaration is not pinned. Lockfile versions win over manifest ranges; clean versions of once-hijacked packages are not reported — offline, no network
 10. Audits install-time code already in the tree and reports it as `reason=install_hook` (offline, no network; nothing is executed). Project files are always scanned: npm lifecycle scripts (`preinstall`, `install`, `postinstall`, `prepare`, `prepublish`) and the one local file they invoke, plus `setup.py`, `*.pth`, and `binding.gyp`. A hit requires a payload pattern, not merely the presence of a script. `--installed` also walks `node_modules` and virtualenvs (`.venv`, `venv`, `site-packages`), which the default walk skips, and compares each installed npm package to the nearest `package-lock.json`, `npm-shrinkwrap.json`, `yarn.lock`, or `pnpm-lock.yaml`. Disable with `--no-install-hook`
+11. With `--filescan` (or the dedicated `omni-audit filescan` command), walks the tree for local malware and injection risk and reports it as `reason=filesystem` (offline, no network; nothing is executed). Layers: known SHA-256 IOCs and webshell/miner signatures; context-aware PHP/JS/Python/Shell/CI patterns that require obfuscation or untrusted input plus a dangerous sink; magic-byte vs extension mismatches; Trojan Source / invisible Unicode; high-entropy lines next to sinks (skipping `dist/`, `build/`, `*.min.js`, lockfiles). Symlinks that resolve outside the scan root are skipped; content reads are capped at 2 MiB
+12. `omni-audit integrity init` writes a deterministic SHA-256 baseline of a directory; `omni-audit integrity check` compares a tree to that baseline and reports added, modified, and deleted files as `reason=integrity` (offline)
+
+#### Filesystem malware / injection (`filescan`)
+
+| `kind` | Severity | What it flags |
+| --- | --- | --- |
+| `hash_ioc` | critical | file SHA-256 matches an embedded or `--custom-hashes` IOC |
+| `signature` | critical / high | known webshell or cryptominer marker strings |
+| `php_webshell` / `php_exec` | critical | PHP sink + decode/superglobal, or shell exec fed from request input |
+| `js_eval_payload` / `js_shell_exec` / `js_credential_exfil` | high | JS/TS decode+eval, shell-out+payload, or credential path + network |
+| `python_exec` | high | Python decode/download next to `exec` / `subprocess` / `pty.spawn` |
+| `shell_reverse` / `shell_download_exec` | critical / high | reverse shell or `curl\|sh` / encoded PowerShell |
+| `ci_persistence` | critical | the same patterns in `.git/hooks/` or `.github/workflows/` |
+| `upload_script` | high | PHP/shell under `uploads/`, `images/`, … |
+| `magic_mismatch` | high | ELF/Mach-O/PE or PHP/shell content with an image/text extension |
+| `trojan_source` | high / medium | bidirectional overrides or suspicious zero-width Unicode in source |
+| `high_entropy` | medium | long/high-entropy line next to a dangerous sink |
+
+#### Directory integrity
+
+```bash
+omni-audit integrity init ./server-root --output .omni-audit-integrity
+omni-audit integrity check ./server-root --manifest .omni-audit-integrity
+```
+
+Drift kinds are `added`, `modified`, and `deleted`. The walk skips the same caches as dependency discovery (plus `.git`), and respects `--exclude`.
 
 #### Install-hook patterns
 
@@ -179,8 +213,8 @@ Secret values are never printed or written to JSON/SARIF; URLs are redacted (`ht
 
 ### Security properties
 
-- Only package names are sent, and only to the public registries above (HTTPS, TLS 1.2+, no HTTPS→HTTP redirects). Names that are not valid for the registry are never sent. Lockfile source auditing, typosquat, malicious-package, registry configuration, and install-hook checks are offline (no network). Install hooks are read, never executed.
-- Manifests and lockfiles are read with a 10 MiB cap; FIFOs/devices and symlinks that resolve outside the scan root are skipped.
+- Only package names are sent, and only to the public registries above (HTTPS, TLS 1.2+, no HTTPS→HTTP redirects). Names that are not valid for the registry are never sent. Lockfile source auditing, typosquat, malicious-package, registry configuration, install-hook, filesystem, and integrity checks are offline (no network). Install hooks and filesystem content are read, never executed.
+- Manifests and lockfiles are read with a 10 MiB cap; filesystem content scans use a 2 MiB cap. FIFOs/devices and symlinks that resolve outside the scan root are skipped.
 - Values from scanned files are escaped before being printed, so a crafted manifest cannot inject terminal escape sequences.
 - `HTTPS_PROXY` / `NO_PROXY` are honored for locked-down networks.
 
@@ -209,13 +243,15 @@ Without `--strict`, registry failures and unreadable manifests are reported as w
 | `--allow` | Exact package names treated as safe for typosquat checks |
 | `--expected-host` | Internal registry hostname or URL; lockfile resolutions outside these hosts are findings (repeatable / comma-separated). Without this flag, only known public registry hosts are flagged. |
 | `--exclude` | Skip paths: directory/file names or globs relative to the scan root |
-| `--only` | Run only these checks: `unclaimed`, `shadow_registry`, `typosquat`, `malicious`, `registry_config`, `install_hook` (repeatable / comma-separated; the same names as `reason`). `--only malicious,typosquat,registry_config,install_hook` makes no network requests |
+| `--only` | Run only these checks: `unclaimed`, `shadow_registry`, `typosquat`, `malicious`, `registry_config`, `install_hook`, `filesystem` (repeatable / comma-separated; the same names as `reason`). `--only malicious,typosquat,registry_config,install_hook,filesystem` makes no network requests |
 | `--no-unclaimed` | Disable the public-registry checks for unclaimed names (the only check that uses the network) |
 | `--no-sources` | Disable the lockfile audit for resolutions outside the expected registry hosts (lockfiles are still read for the malicious-package check) |
 | `--no-typosquat` | Disable offline typosquat checks |
 | `--no-malicious` | Disable the offline known-malicious-package check |
 | `--no-registry-config` | Disable the offline audit of package-manager config files |
 | `--no-install-hook` | Disable the offline install-hook audit |
+| `--filescan` | Also run the offline local filesystem malware / injection scanner (`reason=filesystem`) |
+| `--custom-hashes` | With `--filescan` or `filescan`: file of extra SHA-256 IOCs (one hex digest per line; `#` comments allowed) |
 | `--installed` | Also scan `node_modules` and virtualenvs for install hooks, and flag npm packages whose name or version is not in the nearest lockfile |
 | `--distance` | Maximum edit distance for typosquat matches (`1` or `2`, default `2`) |
 | `--scope` | Namespace to peer-check for typosquats (e.g. `@acme`; repeatable) |
@@ -263,7 +299,7 @@ Without `--strict`, registry failures and unreadable manifests are reported as w
 }
 ```
 
-`complete` is `false` when any warning was raised (see `warnings[]`, each with a `kind` of `walk`, `manifest`, `registry`, `namespace`, `lockfile`, `config`, or `installed`). `checks` lists the checks that ran. `id` is the SARIF rule (`OA001` unclaimed, `OA002` shadow registry, `OA003` typosquat, `OA004` malicious, `OA005` registry config, `OA006` install hook). `fingerprint` ignores the dependency version and line number, so `--baseline` still matches after a constraint bump in the same file. New fields may be added; breaking changes bump `schema_version`.
+`complete` is `false` when any warning was raised (see `warnings[]`, each with a `kind` of `walk`, `manifest`, `registry`, `namespace`, `lockfile`, `config`, `installed`, or `filesystem`). `checks` lists the checks that ran. `id` is the SARIF rule (`OA001` unclaimed, `OA002` shadow registry, `OA003` typosquat, `OA004` malicious, `OA005` registry config, `OA006` install hook, `OA007` filesystem, `OA008` integrity). `fingerprint` ignores the dependency version and line number, so `--baseline` still matches after a constraint bump in the same file. New fields may be added; breaking changes bump `schema_version`.
 
 ### For agents
 

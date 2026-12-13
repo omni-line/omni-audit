@@ -84,7 +84,7 @@ func TestHelp(t *testing.T) {
 	if code := cli.Run([]string{"-h"}, &out, &errBuf); code != 0 {
 		t.Fatalf("help exit=%d", code)
 	}
-	for _, want := range []string{"Usage:", "-exclude", "-strict", "sarif", "check", "-agent", "-baseline"} {
+	for _, want := range []string{"Usage:", "-exclude", "-strict", "sarif", "check", "filescan", "integrity", "-agent", "-baseline"} {
 		if !strings.Contains(errBuf.String(), want) {
 			t.Fatalf("usage missing %q: %s", want, errBuf.String())
 		}

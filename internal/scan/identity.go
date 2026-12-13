@@ -22,6 +22,10 @@ func RuleID(reason string) string {
 		return RuleConfig
 	case ReasonInstallHook:
 		return RuleInstallHook
+	case ReasonFilesystem:
+		return RuleFilesystem
+	case ReasonIntegrity:
+		return RuleIntegrity
 	default:
 		return RuleUnclaimed
 	}
