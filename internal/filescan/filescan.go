@@ -28,7 +28,7 @@ import (
 const (
 	KindHashIOC       = "hash_ioc"
 	KindSignature     = "signature"
-	KindPHPWebshell   = "php_webshell"
+	KindPHPWebshell   = "php_webshell" //nolint:gosec // G101: a risk label, not a credential
 	KindPHPExec       = "php_exec"
 	KindJSEval        = "js_eval_payload"
 	KindJSExfil       = "js_credential_exfil"
@@ -158,7 +158,7 @@ func walk(root, realRoot string, opts Options, visit visitFn, res *Result) error
 						if hd.IsDir() {
 							return nil
 						}
-						return considerFile(root, realRoot, hp, opts, visit, res)
+						return considerFile(root, realRoot, hp, visit, res)
 					})
 				}
 				return filepath.SkipDir
@@ -174,11 +174,11 @@ func walk(root, realRoot string, opts Options, visit visitFn, res *Result) error
 		if opts.Exclude != nil && (opts.Exclude.Match(rel) || opts.Exclude.Match(d.Name())) {
 			return nil
 		}
-		return considerFile(root, realRoot, p, opts, visit, res)
+		return considerFile(root, realRoot, p, visit, res)
 	})
 }
 
-func considerFile(root, realRoot, p string, opts Options, visit visitFn, res *Result) error {
+func considerFile(root, realRoot, p string, visit visitFn, res *Result) error {
 	info, err := os.Lstat(p)
 	if err != nil {
 		res.Problems = append(res.Problems, Problem{Path: p, Err: err})

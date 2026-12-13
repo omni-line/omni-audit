@@ -476,7 +476,7 @@ func splitArgs(fs *flag.FlagSet, args []string) (flagArgs, positional []string, 
 	return flagArgs, positional, nil
 }
 
-func envTruthy(key string) bool {
+func envTruthy(key string) bool { //nolint:unparam // generic helper kept for additional env flags
 	switch strings.TrimSpace(strings.ToLower(os.Getenv(key))) {
 	case "1", "true", "yes", "on":
 		return true

@@ -220,7 +220,7 @@ func entropySink(rel string, data []byte) *Hit {
 			}
 		}
 	}
-	if !(hasSink && longOrHot) {
+	if !hasSink || !longOrHot {
 		return nil
 	}
 	line := sinkLine
