@@ -7,8 +7,8 @@ import (
 	"unicode/utf8"
 )
 
-// Correlation windows match installhook: short files are whole-file;
-// longer files use a sliding window so unrelated tokens do not combine.
+// Correlation: short files are whole-file; longer files require complementary
+// signals within correlateWindow lines. Matching is a single pass per line.
 const (
 	shortFileLines  = 50
 	correlateWindow = 16
@@ -105,7 +105,18 @@ func readQuoted(s string) (string, bool) {
 	for i := 1; i < len(s); i++ {
 		c := s[i]
 		if c == '\\' && i+1 < len(s) {
-			b.WriteByte(s[i+1])
+			next := s[i+1]
+			if q == '\'' {
+				// PHP single-quoted: only \\ and \' are escapes.
+				if next == '\\' || next == '\'' {
+					b.WriteByte(next)
+					i++
+					continue
+				}
+				b.WriteByte(c)
+				continue
+			}
+			b.WriteByte(next)
 			i++
 			continue
 		}
@@ -117,15 +128,22 @@ func readQuoted(s string) (string, bool) {
 	return "", false
 }
 
+var pregDelims = map[byte]byte{
+	'(': ')', '{': '}', '[': ']', '<': '>',
+}
+
 func patternHasEModifier(pat string) bool {
 	if len(pat) < 2 {
 		return false
 	}
-	delim := pat[0]
-	// Find the last unescaped delimiter; modifiers follow.
+	open := pat[0]
+	close := open
+	if c, ok := pregDelims[open]; ok {
+		close = c
+	}
 	end := -1
 	for i := 1; i < len(pat); i++ {
-		if pat[i] != delim {
+		if pat[i] != close {
 			continue
 		}
 		bs := 0
@@ -170,130 +188,143 @@ func isGitHook(rel string) bool {
 	return strings.Contains(rel, ".git/hooks/") || strings.HasPrefix(rel, ".git/hooks/")
 }
 
-func correlatePatterns(rel string, lines []string, lang fileLang) []Hit {
-	if len(lines) <= shortFileLines {
-		return correlateWindowed(rel, lines, 0, lang)
+const maxPatternLine = 8 << 10 // cap regex work on minified one-liners
+
+func clipLine(s string) string {
+	if len(s) <= maxPatternLine {
+		return s
 	}
-	seen := map[string]bool{}
-	var hits []Hit
-	for start := 0; start < len(lines); start++ {
-		end := start + correlateWindow
-		if end > len(lines) {
-			end = len(lines)
-		}
-		for _, h := range correlateWindowed(rel, lines[start:end], start, lang) {
-			if seen[h.Kind] {
-				continue
-			}
-			seen[h.Kind] = true
-			hits = append(hits, h)
-		}
-	}
-	return hits
+	return s[:maxPatternLine]
 }
 
-func correlateWindowed(rel string, lines []string, lineOffset int, lang fileLang) []Hit {
+func near(a, b, window int) bool {
+	if a == 0 || b == 0 {
+		return false
+	}
+	d := a - b
+	if d < 0 {
+		d = -d
+	}
+	return d < window
+}
+
+func firstLine(n ...int) int {
+	for _, v := range n {
+		if v != 0 {
+			return v
+		}
+	}
+	return 1
+}
+
+// correlatePatterns is a single pass: each regex runs once per line. Complementary
+// signals must fall within correlateWindow lines (whole file if it is short).
+func correlatePatterns(rel string, lines []string, lang fileLang) []Hit {
+	window := correlateWindow
+	if len(lines) <= shortFileLines {
+		window = len(lines)
+		if window < 1 {
+			window = 1
+		}
+	}
 	var (
-		phpSink, phpDecode, phpInput, phpExec, phpPregE bool
-		phpSinkLine, phpExecLine                        int
-		jsDyn, jsDecode, jsExec, jsShell, jsCred, jsNet bool
-		jsDynLine, jsExecLine, jsCredLine               int
-		pyDyn, pyDecode, pyExec, pyDown                 bool
-		pyDynLine, pyExecLine                           int
-		shReverse, shPipe, shPS                         bool
-		shLine                                          int
+		phpSink, phpDecode, phpInput, phpExec, phpPregE int
+		jsDyn, jsDecode, jsExec, jsShell, jsCred, jsNet int
+		pyDyn, pyDecode, pyExec, pyDown                 int
+		shPS                                            int
+		hitPHPWeb, hitPHPExec                           int
+		hitJSEval, hitJSExfil, hitJSShell               int
+		hitPy                                           int
+		hitShRev, hitShPipe                             int
 	)
-	for i, line := range lines {
-		n := lineOffset + i + 1
+	paired := func(a, b int) bool { return near(a, b, window) }
+
+	for i, raw := range lines {
+		n := i + 1
+		line := clipLine(raw)
 		switch lang {
 		case langPHP:
 			if rePHPSink.MatchString(line) {
-				phpSink = true
-				if phpSinkLine == 0 {
-					phpSinkLine = n
-				}
+				phpSink = n
 			}
 			if phpPregReplaceE(line) {
-				phpPregE = true
-				phpSink = true
-				if phpSinkLine == 0 {
-					phpSinkLine = n
+				phpPregE = n
+				if phpSink == 0 {
+					phpSink = n
 				}
 			}
 			if rePHPDecode.MatchString(line) {
-				phpDecode = true
+				phpDecode = n
 			}
 			if rePHPInput.MatchString(line) {
-				phpInput = true
+				phpInput = n
 			}
 			if rePHPExec.MatchString(line) {
-				phpExec = true
-				if phpExecLine == 0 {
-					phpExecLine = n
-				}
+				phpExec = n
+			}
+			if hitPHPWeb == 0 && (paired(phpSink, phpDecode) || paired(phpSink, phpInput) || paired(phpPregE, phpDecode) || paired(phpPregE, phpInput)) {
+				hitPHPWeb = firstLine(phpSink, phpPregE)
+			}
+			if hitPHPExec == 0 && paired(phpExec, phpInput) {
+				hitPHPExec = phpExec
 			}
 		case langJS:
 			if reJSDyn.MatchString(line) {
-				jsDyn = true
-				if jsDynLine == 0 {
-					jsDynLine = n
-				}
+				jsDyn = n
 			}
 			if reJSDecode.MatchString(line) || (reJSDecode2.MatchString(line) && strings.Contains(strings.ToLower(line), "base64")) {
-				jsDecode = true
+				jsDecode = n
 			}
 			if reJSExec.MatchString(line) {
-				jsExec = true
-				if jsExecLine == 0 {
-					jsExecLine = n
-				}
+				jsExec = n
 			}
 			if reJSShell.MatchString(line) {
-				jsShell = true
+				jsShell = n
 			}
 			if reJSCred.MatchString(line) {
-				jsCred = true
-				if jsCredLine == 0 {
-					jsCredLine = n
-				}
+				jsCred = n
 			}
 			if reJSNet.MatchString(line) {
-				jsNet = true
+				jsNet = n
+			}
+			if hitJSEval == 0 && paired(jsDyn, jsDecode) {
+				hitJSEval = jsDyn
+			}
+			if hitJSExfil == 0 && paired(jsCred, jsNet) {
+				hitJSExfil = jsCred
+			}
+			if hitJSShell == 0 && (paired(jsExec, jsShell) || paired(jsExec, jsDecode)) {
+				hitJSShell = jsExec
 			}
 		case langPy:
 			if rePyDyn.MatchString(line) {
-				pyDyn = true
-				if pyDynLine == 0 {
-					pyDynLine = n
-				}
+				pyDyn = n
 			}
 			if rePyDecode.MatchString(line) {
-				pyDecode = true
+				pyDecode = n
 			}
 			if rePyExec.MatchString(line) {
-				pyExec = true
-				if pyExecLine == 0 {
-					pyExecLine = n
-				}
+				pyExec = n
 			}
 			if rePyDown.MatchString(line) {
-				pyDown = true
+				pyDown = n
+			}
+			if hitPy == 0 && (paired(pyDyn, pyDecode) || paired(pyExec, pyDecode) || paired(pyExec, pyDown)) {
+				hitPy = firstLine(pyDyn, pyExec)
 			}
 		case langShell, langCI:
 			if reShReverse.MatchString(line) {
-				shReverse = true
-				if shLine == 0 {
-					shLine = n
+				if hitShRev == 0 {
+					hitShRev = n
 				}
 			}
 			if reShPipe.MatchString(line) || reShPSEnc.MatchString(line) {
-				shPipe = true
-				if shLine == 0 {
-					shLine = n
+				if hitShPipe == 0 {
+					hitShPipe = n
 				}
 			}
 			if reShPSEnc.MatchString(line) {
-				shPS = true
+				shPS = n
 			}
 		}
 	}
@@ -301,42 +332,43 @@ func correlateWindowed(rel string, lines []string, lineOffset int, lang fileLang
 	var hits []Hit
 	switch lang {
 	case langPHP:
-		if (phpSink || phpPregE) && (phpDecode || phpInput) {
-			hits = append(hits, Hit{Kind: KindPHPWebshell, Severity: SeverityCritical, Line: phpSinkLine, Message: Message(KindPHPWebshell)})
+		if hitPHPWeb != 0 {
+			hits = append(hits, Hit{Kind: KindPHPWebshell, Severity: SeverityCritical, Line: hitPHPWeb, Message: Message(KindPHPWebshell)})
 		}
-		if phpExec && phpInput {
-			hits = append(hits, Hit{Kind: KindPHPExec, Severity: SeverityCritical, Line: phpExecLine, Message: Message(KindPHPExec)})
+		if hitPHPExec != 0 {
+			hits = append(hits, Hit{Kind: KindPHPExec, Severity: SeverityCritical, Line: hitPHPExec, Message: Message(KindPHPExec)})
 		}
 	case langJS:
-		if jsDyn && jsDecode {
-			hits = append(hits, Hit{Kind: KindJSEval, Severity: SeverityHigh, Line: jsDynLine, Message: Message(KindJSEval)})
+		if hitJSEval != 0 {
+			hits = append(hits, Hit{Kind: KindJSEval, Severity: SeverityHigh, Line: hitJSEval, Message: Message(KindJSEval)})
 		}
-		if jsCred && jsNet {
-			hits = append(hits, Hit{Kind: KindJSExfil, Severity: SeverityHigh, Line: jsCredLine, Message: Message(KindJSExfil)})
+		if hitJSExfil != 0 {
+			hits = append(hits, Hit{Kind: KindJSExfil, Severity: SeverityHigh, Line: hitJSExfil, Message: Message(KindJSExfil)})
 		}
-		if jsExec && (jsShell || jsDecode) {
-			hits = append(hits, Hit{Kind: KindJSShell, Severity: SeverityHigh, Line: jsExecLine, Message: Message(KindJSShell)})
+		if hitJSShell != 0 {
+			hits = append(hits, Hit{Kind: KindJSShell, Severity: SeverityHigh, Line: hitJSShell, Message: Message(KindJSShell)})
 		}
 	case langPy:
-		if pyDyn && pyDecode {
-			hits = append(hits, Hit{Kind: KindPyExec, Severity: SeverityHigh, Line: pyDynLine, Message: Message(KindPyExec)})
-		}
-		if pyExec && (pyDecode || pyDown) {
-			hits = append(hits, Hit{Kind: KindPyExec, Severity: SeverityHigh, Line: pyExecLine, Message: Message(KindPyExec)})
+		if hitPy != 0 {
+			hits = append(hits, Hit{Kind: KindPyExec, Severity: SeverityHigh, Line: hitPy, Message: Message(KindPyExec)})
 		}
 	case langShell:
-		if shReverse {
-			hits = append(hits, Hit{Kind: KindShellReverse, Severity: SeverityCritical, Line: shLine, Message: Message(KindShellReverse)})
+		if hitShRev != 0 {
+			hits = append(hits, Hit{Kind: KindShellReverse, Severity: SeverityCritical, Line: hitShRev, Message: Message(KindShellReverse)})
 		}
-		if shPipe || shPS {
-			hits = append(hits, Hit{Kind: KindShellDownload, Severity: SeverityHigh, Line: shLine, Message: Message(KindShellDownload)})
+		if hitShPipe != 0 || shPS != 0 {
+			line := hitShPipe
+			if line == 0 {
+				line = shPS
+			}
+			hits = append(hits, Hit{Kind: KindShellDownload, Severity: SeverityHigh, Line: line, Message: Message(KindShellDownload)})
 		}
-		if isGitHook(rel) && (shReverse || shPipe || shPS) {
-			hits = append(hits, Hit{Kind: KindCIPersist, Severity: SeverityCritical, Line: shLine, Message: Message(KindCIPersist)})
+		if isGitHook(rel) && (hitShRev != 0 || hitShPipe != 0 || shPS != 0) {
+			hits = append(hits, Hit{Kind: KindCIPersist, Severity: SeverityCritical, Line: firstLine(hitShRev, hitShPipe, shPS), Message: Message(KindCIPersist)})
 		}
 	case langCI:
-		if shReverse || shPipe || shPS {
-			hits = append(hits, Hit{Kind: KindCIPersist, Severity: SeverityCritical, Line: shLine, Message: Message(KindCIPersist)})
+		if hitShRev != 0 || hitShPipe != 0 || shPS != 0 {
+			hits = append(hits, Hit{Kind: KindCIPersist, Severity: SeverityCritical, Line: firstLine(hitShRev, hitShPipe, shPS), Message: Message(KindCIPersist)})
 		}
 	}
 	return hits

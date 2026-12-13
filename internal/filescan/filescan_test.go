@@ -437,3 +437,83 @@ func TestLargeFileHashedForIOC(t *testing.T) {
 		t.Fatal("expected truncated-file problem")
 	}
 }
+
+func TestPregReplaceEPositive(t *testing.T) {
+	root := t.TempDir()
+	write(t, filepath.Join(root, "e.php"), `<?php
+preg_replace('/.*/e', $_GET['x']);
+`)
+	res, err := filescan.Scan(root, filescan.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if kinds(res)[filescan.KindPHPWebshell] == 0 {
+		t.Fatalf("expected php_webshell for /e, got %v", kinds(res))
+	}
+}
+
+func TestPregReplaceBracketEPositive(t *testing.T) {
+	root := t.TempDir()
+	write(t, filepath.Join(root, "brace.php"), `<?php
+preg_replace('{.*}e', $_GET['x']);
+`)
+	res, err := filescan.Scan(root, filescan.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if kinds(res)[filescan.KindPHPWebshell] == 0 {
+		t.Fatalf("expected php_webshell for { }e, got %v", kinds(res))
+	}
+}
+
+func TestCorrelationWindowLongFile(t *testing.T) {
+	root := t.TempDir()
+	var far strings.Builder
+	far.WriteString("eval(x);\n")
+	for i := 0; i < 60; i++ {
+		far.WriteString("const n = 1;\n")
+	}
+	far.WriteString("Buffer.from('YQ==', 'base64');\n")
+	write(t, filepath.Join(root, "far.js"), far.String())
+	res, err := filescan.Scan(root, filescan.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if kinds(res)[filescan.KindJSEval] != 0 {
+		t.Fatalf("distant eval+decode should not correlate: %+v", res.Hits)
+	}
+
+	var near strings.Builder
+	near.WriteString("eval(x);\n")
+	for i := 0; i < 8; i++ {
+		near.WriteString("const n = 1;\n")
+	}
+	near.WriteString("Buffer.from('YQ==', 'base64');\n")
+	for i := 0; i < 60; i++ {
+		near.WriteString("const pad = 1;\n")
+	}
+	write(t, filepath.Join(root, "near.js"), near.String())
+	res, err = filescan.Scan(root, filescan.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if kinds(res)[filescan.KindJSEval] == 0 {
+		t.Fatalf("nearby eval+decode should correlate: %v", kinds(res))
+	}
+}
+
+func BenchmarkMinifiedBundle(b *testing.B) {
+	root := b.TempDir()
+	line := strings.Repeat("export const x=1;", 8000) // ~128KiB one-liner
+	body := line + "\n" + line + "\n"
+	path := filepath.Join(root, "bundle.min.js")
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		b.Fatal(err)
+	}
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, err := filescan.Scan(root, filescan.Options{}); err != nil {
+			b.Fatal(err)
+		}
+	}
+}

@@ -13,7 +13,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
-	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -259,9 +258,6 @@ func readAndHash(p string, size int64) (sumHex string, data []byte, truncated bo
 	truncated = size > MaxScanSize || rest > 0
 	return hex.EncodeToString(h.Sum(nil)), data, truncated, nil
 }
-
-// ErrFileTooLarge describes the content scan cap for messages.
-var ErrFileTooLarge = fmt.Errorf("file exceeds %d MiB content scan cap", MaxScanSize>>20)
 
 func skipDir(name, rel string, opts Options) bool {
 	if name == ".git" {
