@@ -23,9 +23,10 @@ const (
 	ConfidenceHigh = "high"
 )
 
-// Action is a machine-readable fix. A rename is emitted only when a typosquat
-// has a single suggestion at edit distance 1 and a name of at least
-// MinRenameLength letters and digits, so the replacement is unambiguous.
+// Action is a machine-readable fix. A rename is emitted only for a name that
+// does not exist on the public registry (an unclaimed finding in the same
+// result), with a single typosquat suggestion at edit distance 1 and at least
+// MinRenameLength letters and digits. See RenameActions.
 type Action struct {
 	Type        string `json:"type"`
 	Ecosystem   string `json:"ecosystem"`
@@ -75,19 +76,34 @@ func HasSeverity(res *Result, minSeverity string) bool {
 }
 
 // MinRenameLength is the shortest name, counting letters and digits only, that
-// gets a rename action. One edit apart is common between two real, unrelated
-// short packages (authx and authy on PyPI), so a short name is reported for a
-// person to judge, never renamed by an agent on its own.
+// gets a rename action. It is defense in depth behind the unclaimed rule: a
+// short name one edit from a popular one is often ambiguous.
 const MinRenameLength = 6
 
-// RenameActions returns one rename per unambiguous typosquat. Distance 2,
-// several equally close suggestions, and short names are left for a person to
-// judge.
+// RenameActions returns one rename per unambiguous typo: a typosquat finding
+// with a single suggestion at distance 1, for a name the registry does not
+// have (an unclaimed finding for the same ecosystem and package).
+//
+// A name that exists is never renamed. It may be a real package one edit from
+// a popular one (authx and authy on PyPI, anbutils and adbutils), or a
+// published typosquat (crossenv); either way a person picks the package. When
+// the registry was not asked or did not answer, nothing is renamed. Distance
+// 2, several equally close suggestions, and short names are left to a person
+// too.
 func RenameActions(findings []Finding) []Action {
+	unclaimed := map[string]struct{}{}
+	for _, f := range findings {
+		if f.Reason == ReasonUnclaimed {
+			unclaimed[f.Ecosystem+"\x00"+f.Package] = struct{}{}
+		}
+	}
 	seen := map[string]struct{}{}
 	var out []Action
 	for _, f := range findings {
 		if f.Reason != ReasonTyposquat || f.Distance != 1 || len(f.Suggestions) != 1 {
+			continue
+		}
+		if _, ok := unclaimed[f.Ecosystem+"\x00"+f.Package]; !ok {
 			continue
 		}
 		replacement := f.Suggestions[0]
