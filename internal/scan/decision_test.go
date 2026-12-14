@@ -1,21 +1,76 @@
 package scan_test
 
 import (
+	"context"
 	"testing"
+
+	"github.com/omni-line/omni-audit/internal/ecosystem"
+	"github.com/omni-line/omni-audit/internal/registry"
 
 	"github.com/omni-line/omni-audit/internal/scan"
 )
 
 func TestRenameActionsOnlyUnambiguous(t *testing.T) {
+	typo := func(eco, pkg string, dist int, sugg ...string) scan.Finding {
+		return scan.Finding{Ecosystem: eco, Reason: scan.ReasonTyposquat, Package: pkg, Distance: dist, Suggestions: sugg}
+	}
+	unclaimed := func(eco, pkg string) scan.Finding {
+		return scan.Finding{Ecosystem: eco, Reason: scan.ReasonUnclaimed, Package: pkg}
+	}
 	got := scan.RenameActions([]scan.Finding{
-		{Ecosystem: "npm", Reason: scan.ReasonTyposquat, Package: "crossenv", Distance: 1, Suggestions: []string{"cross-env"}},
-		{Ecosystem: "npm", Reason: scan.ReasonTyposquat, Package: "crossenv", Distance: 1, Suggestions: []string{"cross-env"}},
-		{Ecosystem: "pypi", Reason: scan.ReasonTyposquat, Package: "reqeusts", Distance: 2, Suggestions: []string{"requests"}},
-		{Ecosystem: "npm", Reason: scan.ReasonTyposquat, Package: "lodahs", Distance: 1, Suggestions: []string{"lodash", "loda"}},
-		{Ecosystem: "npm", Reason: scan.ReasonUnclaimed, Package: "x", Distance: 1, Suggestions: []string{"y"}},
+		// Renamed: unclaimed, one suggestion at distance 1, long enough.
+		typo("pypi", "reqeusts", 1, "requests"), unclaimed("pypi", "reqeusts"),
+		typo("pypi", "reqeusts", 1, "requests"),
+		// Unclaimed but ambiguous.
+		typo("pypi", "reqeustz", 2, "requests"), unclaimed("pypi", "reqeustz"),
+		typo("npm", "lodahz", 1, "lodash", "loda"), unclaimed("npm", "lodahz"),
+		// Unclaimed but short (defense in depth).
+		typo("pypi", "authq", 1, "authy"), unclaimed("pypi", "authq"),
+		// Claimed: real packages one edit from popular ones (#31) ...
+		typo("pypi", "authx", 1, "authy"),
+		typo("pypi", "ava-sdk", 1, "a2a-sdk"),
+		typo("pypi", "anbutils", 1, "adbutils"),
+		// ... and a published typosquat. A person picks the package.
+		typo("npm", "crossenv", 1, "cross-env"),
+		// Unclaimed in another ecosystem does not count.
+		typo("npm", "dbsl-py", 1, "absl-py"), unclaimed("pypi", "dbsl-py"),
 	})
-	if len(got) != 1 || got[0].Package != "crossenv" || got[0].Replacement != "cross-env" || got[0].Ecosystem != "npm" {
+	if len(got) != 1 || got[0].Package != "reqeusts" || got[0].Replacement != "requests" || got[0].Ecosystem != "pypi" {
 		t.Fatalf("actions=%+v", got)
+	}
+}
+
+// The registry answer decides: a name that exists is blocked but never
+// renamed, a name that does not exist is renamed (#31).
+func TestCheckRenameOnlyForUnclaimedNames(t *testing.T) {
+	check := func(status registry.Status, name string) (*scan.Result, []scan.Action) {
+		t.Helper()
+		res, err := scan.Check(context.Background(), ecosystem.PyPI(&countingChecker{status: status}), []string{name},
+			scan.Options{NoMalicious: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res, scan.RenameActions(res.Findings)
+	}
+
+	for _, name := range []string{"authx", "ava-sdk", "anbutils"} {
+		res, actions := check(registry.Exists, name)
+		if len(res.Findings) != 1 || res.Findings[0].Reason != scan.ReasonTyposquat || scan.Decide(res, "") != scan.DecisionBlock {
+			t.Fatalf("%s: findings %+v", name, res.Findings)
+		}
+		if len(actions) != 0 {
+			t.Fatalf("%s exists on the registry and got a rename: %+v", name, actions)
+		}
+	}
+
+	res, actions := check(registry.NotFound, "reqeusts")
+	if len(actions) != 1 || actions[0].Replacement != "requests" || actions[0].Confidence != scan.ConfidenceHigh {
+		t.Fatalf("reqeusts: findings %+v actions %+v", res.Findings, actions)
+	}
+
+	// Lookup failed: the name might exist, so no rename.
+	if _, actions := check(registry.Unknown, "reqeusts"); len(actions) != 0 {
+		t.Fatalf("failed lookup got a rename: %+v", actions)
 	}
 }
 

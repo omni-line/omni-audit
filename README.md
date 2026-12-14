@@ -306,7 +306,7 @@ Without `--strict`, registry failures and unreadable manifests are reported as w
 `check` does not walk a tree. Pass a package name, or a name with the exact version you will install (`chalk@5.6.2`, `requests==2.32.3`, `module@v1.2.3`, `vendor/name:1.2.3`, `group:artifact:1.2.3`; cargo and RubyGems use `name@1.2.3`). The version only matters for packages with some malicious versions: without one, such a package is a `high` finding whose `affected_versions` lists the versions to avoid; with one outside that list, it is allowed. A range is an error.
 
 ```bash
-omni-audit check --ecosystem npm --agent crossenv
+omni-audit check --ecosystem pypi --agent reqeusts
 ```
 
 ```json
@@ -316,27 +316,34 @@ omni-audit check --ecosystem npm --agent crossenv
   "findings": [
     {
       "id": "OA003",
-      "ecosystem": "npm",
-      "package": "crossenv",
+      "ecosystem": "pypi",
+      "package": "reqeusts",
       "reason": "typosquat",
       "severity": "critical",
       "distance": 1,
-      "suggestions": ["cross-env"]
+      "suggestions": ["requests"]
+    },
+    {
+      "id": "OA001",
+      "ecosystem": "pypi",
+      "package": "reqeusts",
+      "reason": "unclaimed",
+      "severity": "high"
     }
   ],
   "actions": [
     {
       "type": "rename",
-      "ecosystem": "npm",
-      "package": "crossenv",
-      "replacement": "cross-env",
+      "ecosystem": "pypi",
+      "package": "reqeusts",
+      "replacement": "requests",
       "confidence": "high"
     }
   ]
 }
 ```
 
-`decision` is `allow` (claimed, not a typosquat at or above `--min-severity`, and not known malware), `block` (act on the findings), or `unknown` (the lookup failed; do not add the name). A `rename` action is included only when a typosquat has one suggestion at edit distance 1. Unclaimed names and known malware have no rename: claim the name on the registry, or remove the package.
+`decision` is `allow` (claimed, not a typosquat at or above `--min-severity`, and not known malware), `block` (act on the findings), or `unknown` (the lookup failed; do not add the name). A `rename` action is included only for a plain typo: the name does not exist on the registry (an `unclaimed` finding), the typosquat has one suggestion at edit distance 1, and the name has at least 6 letters and digits. A name that exists is never renamed, even one edit from a popular package: it may be a different real package (`authx` and `authy` on PyPI) or a published typosquat (`crossenv`), so it is blocked and a person picks the package. When the registry lookup failed or was skipped, nothing is renamed. Known malware and an unclaimed name with no close popular match have no rename: remove the package, or claim the name on the registry.
 
 `--agent` on a tree scan uses the same compact document. `--baseline .omni-audit-baseline.json` drops findings already listed in that report. `stats.suppressed` counts how many were hidden. The output contains only the findings that remain, so keep the baseline file instead of replacing it with the filtered report.
 

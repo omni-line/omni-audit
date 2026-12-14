@@ -141,12 +141,23 @@ func TestCheckTyposquatRename(t *testing.T) {
 	if typo.Distance != 1 || len(typo.Suggestions) != 1 || typo.Suggestions[0] != "cross-env" {
 		t.Fatalf("typo=%+v", typo)
 	}
-	actions := scan.RenameActions(res.Findings)
-	if len(actions) != 1 || actions[0].Type != scan.ActionRename || actions[0].Replacement != "cross-env" || actions[0].Confidence != scan.ConfidenceHigh {
-		t.Fatalf("actions=%+v", actions)
+	// crossenv exists on the registry: blocked, but a person picks the package.
+	if actions := scan.RenameActions(res.Findings); len(actions) != 0 {
+		t.Fatalf("claimed typosquat got a rename: %+v", actions)
 	}
 	if scan.Decide(res, "") != scan.DecisionBlock {
 		t.Fatalf("decision=%s", scan.Decide(res, ""))
+	}
+
+	// The same typo, unclaimed, is renamed.
+	res, err = scan.Check(context.Background(), ecosystem.NPM(&countingChecker{status: registry.NotFound}), []string{"crossenv"},
+		scan.Options{MaxDistance: 2, NoMalicious: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	actions := scan.RenameActions(res.Findings)
+	if len(actions) != 1 || actions[0].Type != scan.ActionRename || actions[0].Replacement != "cross-env" || actions[0].Confidence != scan.ConfidenceHigh {
+		t.Fatalf("actions=%+v", actions)
 	}
 }
 

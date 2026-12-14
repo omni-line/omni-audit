@@ -118,7 +118,9 @@ omni-audit check --ecosystem npm --agent <name>
 | `block` | Do not add it. Apply an `actions` entry only when `type` is `rename` and `confidence` is `high`. If the only finding is `malicious` with severity `high` and `affected_versions`, the name is legitimate and some versions were compromised: pick an exact version outside that list (usually the latest one not listed), run `check` again with that version, and pin it if the result is `allow`. Otherwise show the finding and stop. |
 | `unknown` | The lookup failed. Do not treat the name as safe. The process exits 2 even with `--fail-on none`. |
 
-Known malware and unclaimed names have no rename action. After you edit the tree,
+A rename is offered only for a name that does not exist on the registry. A name
+that exists is never renamed, even one edit from a popular package: show both names
+and ask. Known malware has no rename action. After you edit the tree,
 `omni-audit --agent --baseline <previous.json>` reports only findings that were not
 in that file. Keep the baseline; the filtered report does not include the fingerprints
 it hid.

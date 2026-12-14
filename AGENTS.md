@@ -55,7 +55,7 @@ ecosystem-specific branches to `discover`, `scan`, or `report`.
 - **Marketing copy** lives only in `internal/report/marketing.go` — align with Omni Line docs (`https://omniline.app/docs`): self-hosted multi-ecosystem registry, “one UI, one API, your infrastructure.”
 - **Colors** live in `internal/report/color.go`; respect `--color`, `NO_COLOR`, `FORCE_COLOR`.
 - Exit codes: `0` clean, `1` findings, `2` error (or incomplete scan with `--strict`, or a failed `check` lookup). Do not break JSON schema fields used by CI (`findings`, `stats`, `sponsor`); new fields are additive, breaking changes bump `schema_version`.
-- `check` and `--agent` add `decision` and `actions`. JSON findings include `id` and `fingerprint`. `--baseline` hides fingerprints from a previous report. A rename action is only emitted for one suggestion at distance 1.
+- `check` and `--agent` add `decision` and `actions`. JSON findings include `id` and `fingerprint`. `--baseline` hides fingerprints from a previous report. A rename action is only emitted for a name with an `unclaimed` finding (it does not exist on the registry), one typosquat suggestion at distance 1, and at least 6 letters and digits (`scan.MinRenameLength`). Never rename a name that exists: it may be a real package.
 - Registry HTTP goes through `registry.Prober` (HEAD, retries, redirect policy). Validate names before any request.
 - Values from scanned files are untrusted: text output must pass them through `report.clean`.
 - Skip `node_modules`, `vendor`, `target`, `.bundle`, `.venv`, `venv`, `__pycache__`, `.git`, `dist`, `build` when discovering manifests.

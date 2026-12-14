@@ -419,7 +419,8 @@ binaries, and Trojan Source Unicode (or use the dedicated filescan command).
 
 check looks up proposed package names without walking a tree. Use it before
 adding a dependency. --agent prints a compact JSON decision (allow, block, or
-unknown) and a rename action when a typosquat is unambiguous.
+unknown) and a rename action when the name does not exist and has exactly one
+close popular match.
 
 filescan runs only the offline local filesystem malware / injection scanner.
 integrity init writes a SHA-256 baseline; integrity check reports drift.

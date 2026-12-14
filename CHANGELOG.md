@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `rename` actions are only emitted for names that do not exist on the registry (an `unclaimed` finding), and only for names of at least 6 letters and digits. Real packages one edit from popular ones were renamed with `confidence: high`, which an agent applies on its own: `authx` to `authy`, `ava-sdk` to `a2a-sdk`, `anbutils` to `adbutils` on PyPI. A published typosquat such as `crossenv` is still blocked, but a person picks the replacement. When the registry lookup fails or is skipped (`--no-unclaimed`), nothing is renamed. The typosquat finding and the `block` decision are unchanged (#31)
+
 ## [0.15.0] — 2026-12-14
 
 ### Added

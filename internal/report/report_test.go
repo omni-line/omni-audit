@@ -419,6 +419,13 @@ func TestAgentDecisionJSON(t *testing.T) {
 			Severity:    scan.SeverityCritical,
 			Distance:    1,
 			Suggestions: []string{"cross-env"},
+		}, {
+			Ecosystem: "npm",
+			Package:   "crossenv",
+			Manifest:  "package.json",
+			Line:      4,
+			Reason:    scan.ReasonUnclaimed,
+			Severity:  scan.SeverityCritical,
 		}},
 	}
 	out, _ := write(t, res, report.Options{Format: report.FormatJSON, Compact: true, NoMarketing: true})
