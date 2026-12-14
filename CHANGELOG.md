@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- No `rename` action for a typosquat whose name has fewer than 6 letters and digits. One edit apart is common between real, unrelated short packages: `authx` (a FastAPI auth library) was renamed to `authy` with `confidence: high`, which an agent applies on its own. The finding and the `block` decision stay (#31)
+
 ## [0.15.0] — 2026-12-14
 
 ### Added

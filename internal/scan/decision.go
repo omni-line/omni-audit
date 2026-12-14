@@ -1,5 +1,7 @@
 package scan
 
+import "unicode"
+
 // Decisions an agent can take from a check or an --agent report.
 const (
 	// DecisionAllow means every checked name is claimed and not a typosquat.
@@ -22,7 +24,8 @@ const (
 )
 
 // Action is a machine-readable fix. A rename is emitted only when a typosquat
-// has a single suggestion at edit distance 1, so the replacement is unambiguous.
+// has a single suggestion at edit distance 1 and a name of at least
+// MinRenameLength letters and digits, so the replacement is unambiguous.
 type Action struct {
 	Type        string `json:"type"`
 	Ecosystem   string `json:"ecosystem"`
@@ -71,8 +74,15 @@ func HasSeverity(res *Result, minSeverity string) bool {
 	return false
 }
 
-// RenameActions returns one rename per unambiguous typosquat. Distance 2 and
-// several equally close suggestions are left for a person to judge.
+// MinRenameLength is the shortest name, counting letters and digits only, that
+// gets a rename action. One edit apart is common between two real, unrelated
+// short packages (authx and authy on PyPI), so a short name is reported for a
+// person to judge, never renamed by an agent on its own.
+const MinRenameLength = 6
+
+// RenameActions returns one rename per unambiguous typosquat. Distance 2,
+// several equally close suggestions, and short names are left for a person to
+// judge.
 func RenameActions(findings []Finding) []Action {
 	seen := map[string]struct{}{}
 	var out []Action
@@ -81,7 +91,7 @@ func RenameActions(findings []Finding) []Action {
 			continue
 		}
 		replacement := f.Suggestions[0]
-		if replacement == "" || replacement == f.Package {
+		if replacement == "" || replacement == f.Package || alnumLen(f.Package) < MinRenameLength {
 			continue
 		}
 		key := f.Ecosystem + "\x00" + f.Package + "\x00" + replacement
@@ -98,4 +108,14 @@ func RenameActions(findings []Finding) []Action {
 		})
 	}
 	return out
+}
+
+func alnumLen(s string) int {
+	n := 0
+	for _, r := range s {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			n++
+		}
+	}
+	return n
 }

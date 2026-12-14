@@ -336,7 +336,7 @@ omni-audit check --ecosystem npm --agent crossenv
 }
 ```
 
-`decision` is `allow` (claimed, not a typosquat at or above `--min-severity`, and not known malware), `block` (act on the findings), or `unknown` (the lookup failed; do not add the name). A `rename` action is included only when a typosquat has one suggestion at edit distance 1. Unclaimed names and known malware have no rename: claim the name on the registry, or remove the package.
+`decision` is `allow` (claimed, not a typosquat at or above `--min-severity`, and not known malware), `block` (act on the findings), or `unknown` (the lookup failed; do not add the name). A `rename` action is included only when a typosquat has one suggestion at edit distance 1 and a name of at least 6 letters and digits; a shorter name is still blocked, but a person picks the package, since short real packages are often one edit apart. Unclaimed names and known malware have no rename: claim the name on the registry, or remove the package.
 
 `--agent` on a tree scan uses the same compact document. `--baseline .omni-audit-baseline.json` drops findings already listed in that report. `stats.suppressed` counts how many were hidden. The output contains only the findings that remain, so keep the baseline file instead of replacing it with the filtered report.
 
