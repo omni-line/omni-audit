@@ -193,7 +193,7 @@ npm chalk@5.6.2, pypi requests==2.32.3, go module@v1.2.3, cargo and rubygems
 name@1.2.3, composer vendor/name:1.2.3, maven group:artifact:1.2.3. A range
 (chalk@^5) is an error.
 
-  omni-audit check --ecosystem npm --agent crossenv
+  omni-audit check --ecosystem pypi --agent reqeusts
   omni-audit check --ecosystem pypi requests urllib3
   omni-audit check --ecosystem npm --agent chalk@5.6.2
 
