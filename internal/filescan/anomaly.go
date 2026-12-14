@@ -4,6 +4,7 @@ import (
 	"math"
 	"path"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -163,74 +164,15 @@ func trojanSource(rel string, data []byte) *Hit {
 	if !utf8.Valid(data) {
 		return nil // binary-ish; magic layer covers executables
 	}
-	// Zero-width in JSON values and .d.ts JSDoc/strings is ordinary; bidi still matters.
+	// Zero-width in JSON / .d.ts is almost always data or docs; bidi still matters.
 	skipZW := ext == ".json" || strings.HasSuffix(strings.ToLower(rel), ".d.ts")
-	s := string(data)
+	runes := []rune(string(data))
 	line := 1
-	state := scanCode
-	var quote rune
-	i := 0
-	byteIdx := 0
-	for i < len(s) {
-		r, size := utf8.DecodeRuneInString(s[i:])
+	for i, r := range runes {
 		if r == '\n' {
 			line++
-			if state == scanLineComment {
-				state = scanCode
-			}
-			i += size
-			byteIdx += size
 			continue
 		}
-		switch state {
-		case scanCode:
-			switch r {
-			case '/':
-				if i+1 < len(s) {
-					next := s[i+1]
-					if next == '/' {
-						state = scanLineComment
-						i += 2
-						byteIdx += 2
-						continue
-					}
-					if next == '*' {
-						state = scanBlockComment
-						i += 2
-						byteIdx += 2
-						continue
-					}
-				}
-			case '"', '\'', '`':
-				state = scanString
-				quote = r
-			case '#':
-				// Python / shell / ruby line comments.
-				if ext == ".py" || ext == ".sh" || ext == ".bash" || ext == ".zsh" || ext == ".rb" {
-					state = scanLineComment
-				}
-			}
-		case scanString:
-			if r == '\\' && i+size < len(s) {
-				// Skip escaped next rune (keeps \" inside strings).
-				_, escSize := utf8.DecodeRuneInString(s[i+size:])
-				i += size + escSize
-				byteIdx += size + escSize
-				continue
-			}
-			if r == quote {
-				state = scanCode
-				quote = 0
-			}
-		case scanBlockComment:
-			if r == '*' && i+size < len(s) && s[i+size] == '/' {
-				state = scanCode
-				i += size + 1
-				byteIdx += size + 1
-				continue
-			}
-		}
-
 		if _, ok := bidiRunes[r]; ok {
 			return &Hit{
 				Kind:     KindTrojanSource,
@@ -240,36 +182,64 @@ func trojanSource(rel string, data []byte) *Hit {
 				RuleID:   "bidi",
 			}
 		}
-		if !skipZW && state == scanCode {
-			if _, ok := zeroWidthRunes[r]; ok {
-				if r == '\uFEFF' && byteIdx == 0 {
-					i += size
-					byteIdx += size
-					continue
-				}
-				return &Hit{
-					Kind:     KindTrojanSource,
-					Severity: SeverityMedium,
-					Line:     line,
-					Message:  Message(KindTrojanSource),
-					RuleID:   "zw",
-				}
+		if skipZW {
+			continue
+		}
+		if _, ok := zeroWidthRunes[r]; !ok {
+			continue
+		}
+		if i == 0 && r == '\uFEFF' {
+			continue // leading BOM
+		}
+		// Attack shape: invisible char between identifier characters
+		// (avoids string/comment tokenizer desync on regex / templates).
+		if zwBetweenIdents(runes, i) {
+			return &Hit{
+				Kind:     KindTrojanSource,
+				Severity: SeverityMedium,
+				Line:     line,
+				Message:  Message(KindTrojanSource),
+				RuleID:   "zw",
 			}
 		}
-		i += size
-		byteIdx += size
 	}
 	return nil
 }
 
-type scanState int
+func zwBetweenIdents(runes []rune, i int) bool {
+	prev := prevNonZW(runes, i-1)
+	next := nextNonZW(runes, i+1)
+	return isIdentRune(prev) && isIdentRune(next)
+}
 
-const (
-	scanCode scanState = iota
-	scanString
-	scanLineComment
-	scanBlockComment
-)
+func prevNonZW(runes []rune, i int) rune {
+	for i >= 0 {
+		if _, ok := zeroWidthRunes[runes[i]]; ok {
+			i--
+			continue
+		}
+		return runes[i]
+	}
+	return 0
+}
+
+func nextNonZW(runes []rune, i int) rune {
+	for i < len(runes) {
+		if _, ok := zeroWidthRunes[runes[i]]; ok {
+			i++
+			continue
+		}
+		return runes[i]
+	}
+	return 0
+}
+
+func isIdentRune(r rune) bool {
+	if r == '_' || r == '$' {
+		return true
+	}
+	return unicode.IsLetter(r) || unicode.IsDigit(r)
+}
 
 func entropySink(rel string, data []byte) *Hit {
 	lang := classifyLang(rel)

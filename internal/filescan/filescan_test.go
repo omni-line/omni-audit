@@ -557,6 +557,31 @@ func TestBOMInStringNegative(t *testing.T) {
 	}
 }
 
+func TestZWAfterRegexLiteralPositive(t *testing.T) {
+	root := t.TempDir()
+	// A quote inside a regex must not hide ZWSP between identifier characters.
+	write(t, filepath.Join(root, "evil.js"), "const q = /\"/;\nconst admin\u200bx = true;\n")
+	res, err := filescan.Scan(root, filescan.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if kinds(res)[filescan.KindTrojanSource] == 0 {
+		t.Fatal("ZWSP in identifier after regex literal should flag")
+	}
+}
+
+func TestZWSPAloneInStringNegative(t *testing.T) {
+	root := t.TempDir()
+	write(t, filepath.Join(root, "ui.js"), "const s = `\u200b`;\n")
+	res, err := filescan.Scan(root, filescan.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if kinds(res)[filescan.KindTrojanSource] != 0 {
+		t.Fatalf("lone ZWSP in string flagged: %+v", res.Hits)
+	}
+}
+
 func TestZWInJSONNegative(t *testing.T) {
 	root := t.TempDir()
 	write(t, filepath.Join(root, "msg.json"), "{\"ko\":\"a\u200bb\"}")
