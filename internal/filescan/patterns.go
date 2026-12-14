@@ -29,7 +29,9 @@ var (
 	reJSExec    = regexp.MustCompile(`(?:child_process|require\s*\(\s*['"]child_process['"]\s*\)|(?:^|[^.\w])(?:exec(?:Sync|File)?|spawn(?:Sync)?)\s*\()`)
 	reJSShell   = regexp.MustCompile(`(?i)(?:curl|wget|powershell|cmd(?:\.exe)?\s+/c|\|\s*(?:bash|sh)\b)`)
 	reJSCred    = regexp.MustCompile(`(?i)(?:\.npmrc|\.git-credentials|\bid_rsa\b|(?:~|/|\\)\.ssh(?:/|\\|$)|(?:~|/|\\)\.aws(?:/|\\|$)|['"\x60](?:\./)?\.env['"\x60]|(?:~|/|\\)\.env\b|\b(?:NPM_TOKEN|NODE_AUTH_TOKEN|AWS_SECRET_ACCESS_KEY|AWS_ACCESS_KEY_ID|GITHUB_TOKEN|GH_TOKEN)\b)`)
-	reJSNet     = regexp.MustCompile(`(?i)(?:https?://|\bfetch\s*\(|\bhttps?\.request\s*\(|\bhttp\.get\s*\(|\bnet\.connect\s*\(|\baxios\b|\bXMLHttpRequest\b)`)
+	// Credential exfil requires a read/env access, not a bare path mention in a deny-list.
+	reJSRead = regexp.MustCompile(`(?i)(?:\breadFile(?:Sync)?\s*\(|\bcreateReadStream\s*\(|\bfs\.(?:promises\.)?|\brequire\s*\(\s*['"]fs(?:/promises)?['"]\s*\)|\bprocess\.env\s*[.\[]|\bDeno\.env\b|\bimport\s*\(\s*['"]node:fs)`)
+	reJSNet  = regexp.MustCompile(`(?i)(?:https?://|\bfetch\s*\(|\bhttps?\.request\s*\(|\bhttp\.get\s*\(|\bnet\.connect\s*\(|\baxios\b|\bXMLHttpRequest\b)`)
 
 	// Python
 	rePyDyn    = regexp.MustCompile(`(?i)(?:\bexec\s*\(|\beval\s*\(|\bcompile\s*\()`)
@@ -188,13 +190,32 @@ func isGitHook(rel string) bool {
 	return strings.Contains(rel, ".git/hooks/") || strings.HasPrefix(rel, ".git/hooks/")
 }
 
-const maxPatternLine = 8 << 10 // cap regex work on minified one-liners
+const (
+	maxPatternChunk = 8 << 10 // bound regex input per chunk
+	patternOverlap  = 256     // overlap so payloads spanning a cut are still seen
+)
 
-func clipLine(s string) string {
-	if len(s) <= maxPatternLine {
-		return s
+// forLineChunks runs fn on overlapping slices of a long line so minified
+// payloads past the first chunk are still matched without unbounded regex cost.
+func forLineChunks(line string, fn func(chunk string)) {
+	if len(line) <= maxPatternChunk {
+		fn(line)
+		return
 	}
-	return s[:maxPatternLine]
+	step := maxPatternChunk - patternOverlap
+	if step < 1 {
+		step = maxPatternChunk
+	}
+	for start := 0; start < len(line); start += step {
+		end := start + maxPatternChunk
+		if end > len(line) {
+			end = len(line)
+		}
+		fn(line[start:end])
+		if end == len(line) {
+			return
+		}
+	}
 }
 
 func near(a, b, window int) bool {
@@ -217,9 +238,14 @@ func firstLine(n ...int) int {
 	return 1
 }
 
-// correlatePatterns is a single pass: each regex runs once per line. Complementary
-// signals must fall within correlateWindow lines (whole file if it is short).
+// correlatePatterns is a single pass: each regex runs once per line (long lines
+// are scanned in overlapping chunks). Complementary signals must fall within
+// correlateWindow lines (whole file if it is short).
 func correlatePatterns(rel string, lines []string, lang fileLang) []Hit {
+	if lang == langJS && strings.HasSuffix(strings.ToLower(rel), ".d.ts") {
+		// Type declarations cannot execute; path/URL mentions in JSDoc are noise.
+		return nil
+	}
 	window := correlateWindow
 	if len(lines) <= shortFileLines {
 		window = len(lines)
@@ -230,103 +256,113 @@ func correlatePatterns(rel string, lines []string, lang fileLang) []Hit {
 	var (
 		phpSink, phpDecode, phpInput, phpExec, phpPregE int
 		jsDyn, jsDecode, jsExec, jsShell, jsCred, jsNet int
+		jsRead                                          int
 		pyDyn, pyDecode, pyExec, pyDown                 int
 		shPS                                            int
 		hitPHPWeb, hitPHPExec                           int
 		hitJSEval, hitJSExfil, hitJSShell               int
 		hitPy                                           int
 		hitShRev, hitShPipe                             int
+		inBlockComment                                  bool
 	)
 	paired := func(a, b int) bool { return near(a, b, window) }
 
 	for i, raw := range lines {
 		n := i + 1
-		line := clipLine(raw)
-		switch lang {
-		case langPHP:
-			if rePHPSink.MatchString(line) {
-				phpSink = n
-			}
-			if phpPregReplaceE(line) {
-				phpPregE = n
-				if phpSink == 0 {
+		line := raw
+		if lang == langJS {
+			line, inBlockComment = stripJSComments(raw, inBlockComment)
+		}
+		forLineChunks(line, func(chunk string) {
+			switch lang {
+			case langPHP:
+				if rePHPSink.MatchString(chunk) {
 					phpSink = n
 				}
-			}
-			if rePHPDecode.MatchString(line) {
-				phpDecode = n
-			}
-			if rePHPInput.MatchString(line) {
-				phpInput = n
-			}
-			if rePHPExec.MatchString(line) {
-				phpExec = n
-			}
-			if hitPHPWeb == 0 && (paired(phpSink, phpDecode) || paired(phpSink, phpInput) || paired(phpPregE, phpDecode) || paired(phpPregE, phpInput)) {
-				hitPHPWeb = firstLine(phpSink, phpPregE)
-			}
-			if hitPHPExec == 0 && paired(phpExec, phpInput) {
-				hitPHPExec = phpExec
-			}
-		case langJS:
-			if reJSDyn.MatchString(line) {
-				jsDyn = n
-			}
-			if reJSDecode.MatchString(line) || (reJSDecode2.MatchString(line) && strings.Contains(strings.ToLower(line), "base64")) {
-				jsDecode = n
-			}
-			if reJSExec.MatchString(line) {
-				jsExec = n
-			}
-			if reJSShell.MatchString(line) {
-				jsShell = n
-			}
-			if reJSCred.MatchString(line) {
-				jsCred = n
-			}
-			if reJSNet.MatchString(line) {
-				jsNet = n
-			}
-			if hitJSEval == 0 && paired(jsDyn, jsDecode) {
-				hitJSEval = jsDyn
-			}
-			if hitJSExfil == 0 && paired(jsCred, jsNet) {
-				hitJSExfil = jsCred
-			}
-			if hitJSShell == 0 && (paired(jsExec, jsShell) || paired(jsExec, jsDecode)) {
-				hitJSShell = jsExec
-			}
-		case langPy:
-			if rePyDyn.MatchString(line) {
-				pyDyn = n
-			}
-			if rePyDecode.MatchString(line) {
-				pyDecode = n
-			}
-			if rePyExec.MatchString(line) {
-				pyExec = n
-			}
-			if rePyDown.MatchString(line) {
-				pyDown = n
-			}
-			if hitPy == 0 && (paired(pyDyn, pyDecode) || paired(pyExec, pyDecode) || paired(pyExec, pyDown)) {
-				hitPy = firstLine(pyDyn, pyExec)
-			}
-		case langShell, langCI:
-			if reShReverse.MatchString(line) {
-				if hitShRev == 0 {
-					hitShRev = n
+				if phpPregReplaceE(chunk) {
+					phpPregE = n
+					if phpSink == 0 {
+						phpSink = n
+					}
+				}
+				if rePHPDecode.MatchString(chunk) {
+					phpDecode = n
+				}
+				if rePHPInput.MatchString(chunk) {
+					phpInput = n
+				}
+				if rePHPExec.MatchString(chunk) {
+					phpExec = n
+				}
+				if hitPHPWeb == 0 && (paired(phpSink, phpDecode) || paired(phpSink, phpInput) || paired(phpPregE, phpDecode) || paired(phpPregE, phpInput)) {
+					hitPHPWeb = firstLine(phpSink, phpPregE)
+				}
+				if hitPHPExec == 0 && paired(phpExec, phpInput) {
+					hitPHPExec = phpExec
+				}
+			case langJS:
+				if reJSDyn.MatchString(chunk) {
+					jsDyn = n
+				}
+				if reJSDecode.MatchString(chunk) || (reJSDecode2.MatchString(chunk) && strings.Contains(strings.ToLower(chunk), "base64")) {
+					jsDecode = n
+				}
+				if reJSExec.MatchString(chunk) {
+					jsExec = n
+				}
+				if reJSShell.MatchString(chunk) {
+					jsShell = n
+				}
+				if reJSCred.MatchString(chunk) {
+					jsCred = n
+				}
+				if reJSRead.MatchString(chunk) {
+					jsRead = n
+				}
+				if reJSNet.MatchString(chunk) {
+					jsNet = n
+				}
+				if hitJSEval == 0 && paired(jsDyn, jsDecode) {
+					hitJSEval = jsDyn
+				}
+				if hitJSExfil == 0 && paired(jsCred, jsRead) && (paired(jsCred, jsNet) || paired(jsRead, jsNet)) {
+					hitJSExfil = firstLine(jsCred, jsRead)
+				}
+				if hitJSShell == 0 && (paired(jsExec, jsShell) || paired(jsExec, jsDecode)) {
+					hitJSShell = jsExec
+				}
+			case langPy:
+				if rePyDyn.MatchString(chunk) {
+					pyDyn = n
+				}
+				if rePyDecode.MatchString(chunk) {
+					pyDecode = n
+				}
+				if rePyExec.MatchString(chunk) {
+					pyExec = n
+				}
+				if rePyDown.MatchString(chunk) {
+					pyDown = n
+				}
+				if hitPy == 0 && (paired(pyDyn, pyDecode) || paired(pyExec, pyDecode) || paired(pyExec, pyDown)) {
+					hitPy = firstLine(pyDyn, pyExec)
+				}
+			case langShell, langCI:
+				if reShReverse.MatchString(chunk) {
+					if hitShRev == 0 {
+						hitShRev = n
+					}
+				}
+				if reShPipe.MatchString(chunk) || reShPSEnc.MatchString(chunk) {
+					if hitShPipe == 0 {
+						hitShPipe = n
+					}
+				}
+				if reShPSEnc.MatchString(chunk) {
+					shPS = n
 				}
 			}
-			if reShPipe.MatchString(line) || reShPSEnc.MatchString(line) {
-				if hitShPipe == 0 {
-					hitShPipe = n
-				}
-			}
-			if reShPSEnc.MatchString(line) {
-				shPS = n
-			}
-		}
+		})
 	}
 
 	var hits []Hit
@@ -397,4 +433,58 @@ func uploadScriptHit(rel string) *Hit {
 
 func filepathToSlash(p string) string {
 	return strings.ReplaceAll(p, "\\", "/")
+}
+
+// stripJSComments removes // and /* */ comments while preserving string
+// contents so deny-lists and JSDoc do not feed credential/shell rules.
+// inBlock carries an open /* across lines.
+func stripJSComments(line string, inBlock bool) (string, bool) {
+	var b strings.Builder
+	b.Grow(len(line))
+	i := 0
+	for i < len(line) {
+		if inBlock {
+			if i+1 < len(line) && line[i] == '*' && line[i+1] == '/' {
+				inBlock = false
+				i += 2
+				continue
+			}
+			i++
+			continue
+		}
+		c := line[i]
+		if c == '"' || c == '\'' || c == '`' {
+			q := c
+			b.WriteByte(c)
+			i++
+			for i < len(line) {
+				if line[i] == '\\' && i+1 < len(line) {
+					b.WriteByte(line[i])
+					b.WriteByte(line[i+1])
+					i += 2
+					continue
+				}
+				b.WriteByte(line[i])
+				if line[i] == q {
+					i++
+					break
+				}
+				i++
+			}
+			continue
+		}
+		if c == '/' && i+1 < len(line) {
+			switch line[i+1] {
+			case '/':
+				return b.String(), inBlock
+			case '*':
+				inBlock = true
+				i += 2
+				continue
+			}
+		}
+		b.WriteByte(c)
+		i++
+	}
+	return b.String(), inBlock
 }
