@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.15.0] — 2026-12-14
+
 ### Added
 
 - Offline local filesystem malware / injection scanner (`omni-audit filescan`, or `--filescan` / `--only filesystem` on a tree scan; `reason=filesystem`, SARIF rule `OA007`). Layers: SHA-256 IOCs (embedded catalog plus `--custom-hashes`), declarative webshell/miner signatures, context-aware PHP/JS/Python/Shell/CI patterns that require obfuscation or untrusted input plus a dangerous sink, magic-byte vs extension mismatches, Trojan Source / bidirectional Unicode, and high-entropy lines next to sinks (entropy skips `dist/`/`build/`/`vendor/`/`node_modules/`/`*.min.js`/lockfiles; those trees are still scanned for signatures and patterns). Large files are fully hashed for IOCs with a 2 MiB content prefix; a missing root exits 2. Pattern correlation is a single pass with overlapping chunks on long minified lines. `.d.ts` is skipped for JS pattern rules; credential exfil requires a read/env access; zero-width Trojan Source only flags when between identifier characters (not JSON/`.d.ts`)
