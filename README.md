@@ -80,7 +80,7 @@ omni-audit --format json --no-marketing
 omni-audit --format sarif > omni-audit.sarif
 
 # Ask whether a name is safe before adding it
-omni-audit check --ecosystem npm --agent crossenv
+omni-audit check --ecosystem pypi --agent reqeusts
 
 # Compact JSON for an agent, ignoring findings already accepted
 omni-audit --agent --baseline .omni-audit-baseline.json

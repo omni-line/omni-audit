@@ -53,7 +53,7 @@ func TestCheckRenameOnlyForUnclaimedNames(t *testing.T) {
 		return res, scan.RenameActions(res.Findings)
 	}
 
-	for _, name := range []string{"authx", "ava-sdk", "anbutils"} {
+	for _, name := range []string{"authx", "ava-sdk", "dbsl-py", "anbutils"} {
 		res, actions := check(registry.Exists, name)
 		if len(res.Findings) != 1 || res.Findings[0].Reason != scan.ReasonTyposquat || scan.Decide(res, "") != scan.DecisionBlock {
 			t.Fatalf("%s: findings %+v", name, res.Findings)
@@ -71,6 +71,23 @@ func TestCheckRenameOnlyForUnclaimedNames(t *testing.T) {
 	// Lookup failed: the name might exist, so no rename.
 	if _, actions := check(registry.Unknown, "reqeusts"); len(actions) != 0 {
 		t.Fatalf("failed lookup got a rename: %+v", actions)
+	}
+
+	// Lookup skipped: nobody asked the registry, so no rename either.
+	c := &countingChecker{status: registry.NotFound}
+	res, err := scan.Check(context.Background(), ecosystem.PyPI(c), []string{"reqeusts"},
+		scan.Options{NoMalicious: true, NoUnclaimed: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(c.calls) != 0 {
+		t.Fatalf("NoUnclaimed still queried the registry: %v", c.calls)
+	}
+	if len(res.Findings) != 1 || res.Findings[0].Reason != scan.ReasonTyposquat {
+		t.Fatalf("NoUnclaimed: findings %+v", res.Findings)
+	}
+	if actions := scan.RenameActions(res.Findings); len(actions) != 0 {
+		t.Fatalf("NoUnclaimed got a rename: %+v", actions)
 	}
 }
 
