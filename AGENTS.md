@@ -36,7 +36,9 @@ Requires Go **1.20+** (CI tests 1.20 and 1.22; releases use latest stable). Do n
 | `internal/distance` | OSA edit distance + typosquat technique classification |
 | `internal/corpus` | Embedded popular-package snapshots for typosquat checks |
 | `internal/registry` | `Checker`, shared HTTP `Prober` / `Fetch`; clients per ecosystem |
-| `internal/scan` | Orchestration, check dedupe, worker pool, lockfile + typosquat + malicious-package + registry-config audits |
+| `internal/filescan` | Offline local filesystem malware / injection / anomaly scanner |
+| `internal/integrity` | Deterministic SHA-256 directory baselines (`integrity init` / `check`) |
+| `internal/scan` | Orchestration, check dedupe, worker pool, lockfile + typosquat + malicious-package + registry-config + optional filescan audits |
 | `internal/report` | Text/JSON/SARIF output, exit codes, colors, marketing |
 | `internal/match` | Glob allowlists |
 | `scripts/update-corpus` | Offline corpus refresh tool (not used at scan time) |

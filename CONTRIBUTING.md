@@ -66,7 +66,9 @@ This adds a `Signed-off-by:` trailer. See https://developercertificate.org/.
 | `internal/lockfile` | Lockfile parsers and host policy for source / shadow-registry auditing |
 | `internal/registry` | `Checker` interface and the shared HTTP `Prober` (HEAD/Fetch, retries, redirects); clients per ecosystem |
 | `internal/installhook` | Offline install-script patterns (no execution) |
-| `internal/scan` | Orchestration: confusion checks, lockfile shadow-registry audit, typosquat, malicious packages (OpenSSF `MAL-`, via `mal-check/pkg/maldb`), install hooks |
+| `internal/filescan` | Offline local filesystem malware / injection / anomaly scanner |
+| `internal/integrity` | Deterministic SHA-256 directory baselines (`integrity init` / `check`) |
+| `internal/scan` | Orchestration: confusion checks, lockfile shadow-registry audit, typosquat, malicious packages (OpenSSF `MAL-`, via `mal-check/pkg/maldb`), install hooks, optional filescan |
 | `internal/corpus` | Embedded popular-package snapshots for offline typosquat checks |
 | `internal/distance` | OSA edit distance + typosquat technique classification |
 | `internal/report` | Text / JSON / SARIF output, exit codes, marketing |

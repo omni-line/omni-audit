@@ -21,6 +21,8 @@ const (
 	sarifRuleMalicious   = scan.RuleMalicious
 	sarifRuleRegConfig   = scan.RuleConfig
 	sarifRuleInstallHook = scan.RuleInstallHook
+	sarifRuleFilesystem  = scan.RuleFilesystem
+	sarifRuleIntegrity   = scan.RuleIntegrity
 	toolInfoURI          = "https://github.com/omni-line/omni-audit"
 	fingerprintK         = "omniAudit/v1"
 )
@@ -112,7 +114,7 @@ func writeSARIF(w io.Writer, res *scan.Result, opts Options) error {
 				Name:           "omni-audit",
 				Version:        strings.TrimPrefix(opts.Version, "v"),
 				InformationURI: toolInfoURI,
-				Rules:          []sarifRule{unclaimedRule(), shadowRule(), typosquatRule(), maliciousRule(), configRule(), installHookRule()},
+				Rules:          []sarifRule{unclaimedRule(), shadowRule(), typosquatRule(), maliciousRule(), configRule(), installHookRule(), filesystemRule(), integrityRule()},
 			}},
 			Invocations: []sarifInvocation{invocation(res)},
 			Results:     make([]sarifResult, 0, len(res.Findings)),
@@ -285,6 +287,55 @@ func installHookRule() sarifRule {
 	}
 }
 
+func filesystemRule() sarifRule {
+	return sarifRule{
+		ID:   sarifRuleFilesystem,
+		Name: "FilesystemMalwareOrInjection",
+		ShortDescription: sarifText{
+			Text: "Local file matches a malware signature, injection pattern, or anomaly heuristic",
+		},
+		FullDescription: sarifText{
+			Text: "A file on disk matches a known IOC or webshell signature, combines obfuscation or " +
+				"untrusted input with a dangerous sink, disguises executable or script content behind " +
+				"another extension, contains Trojan Source Unicode, or pairs high entropy with a sink.",
+		},
+		Help: sarifText{
+			Text: "Quarantine the file, investigate how it arrived, and restore from a trusted source. Do not execute it.",
+		},
+		HelpURI:              toolInfoURI + "#readme",
+		DefaultConfiguration: sarifRuleConfig{Level: "error"},
+		Properties: map[string]any{
+			"tags":              []string{"security", "malware", "injection", "filesystem"},
+			"security-severity": "8.5",
+			"precision":         "high",
+		},
+	}
+}
+
+func integrityRule() sarifRule {
+	return sarifRule{
+		ID:   sarifRuleIntegrity,
+		Name: "IntegrityBaselineDrift",
+		ShortDescription: sarifText{
+			Text: "File added, modified, or deleted relative to the integrity baseline",
+		},
+		FullDescription: sarifText{
+			Text: "A SHA-256 baseline of a trusted directory no longer matches the tree on disk. " +
+				"Added, modified, or deleted files may indicate tampering on a deployed host.",
+		},
+		Help: sarifText{
+			Text: "Investigate the drift, restore from a trusted release if unexpected, and regenerate the baseline only after review.",
+		},
+		HelpURI:              toolInfoURI + "#readme",
+		DefaultConfiguration: sarifRuleConfig{Level: "error"},
+		Properties: map[string]any{
+			"tags":              []string{"security", "integrity", "filesystem"},
+			"security-severity": "7.5",
+			"precision":         "very-high",
+		},
+	}
+}
+
 func invocation(res *scan.Result) sarifInvocation {
 	inv := sarifInvocation{ExecutionSuccessful: res.Complete()}
 	for _, wn := range res.Warnings {
@@ -318,6 +369,8 @@ func sarifFinding(f scan.Finding) sarifResult {
 		msg = fmt.Sprintf("%s setting %q: %s.", f.Ecosystem, f.Package, f.Message)
 	case scan.ReasonInstallHook:
 		msg = fmt.Sprintf("%s package %q: %s.", f.Ecosystem, f.Package, f.Message)
+	case scan.ReasonFilesystem, scan.ReasonIntegrity:
+		msg = fmt.Sprintf("%s: %s.", f.Manifest, f.Message)
 	case scan.ReasonTyposquat:
 		switch {
 		case f.Message != "":

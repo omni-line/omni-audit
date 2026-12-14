@@ -39,6 +39,12 @@ const (
 	// decodes and executes code, or reads credentials, or an installed
 	// package that disagrees with the lockfile. Kind holds the pattern.
 	ReasonInstallHook = "install_hook"
+	// ReasonFilesystem marks a local-file malware, injection, or anomaly
+	// finding from the offline filesystem scanner. Kind holds the pattern.
+	ReasonFilesystem = "filesystem"
+	// ReasonIntegrity marks a baseline drift (added, modified, or deleted
+	// file) from `integrity check`. Kind holds the drift type.
+	ReasonIntegrity = "integrity"
 )
 
 // Finding severities. Additive JSON fields; default for unscoped names is high.
@@ -79,6 +85,8 @@ const (
 	RuleMalicious      = "OA004"
 	RuleConfig         = "OA005"
 	RuleInstallHook    = "OA006"
+	RuleFilesystem     = "OA007"
+	RuleIntegrity      = "OA008"
 )
 
 // Finding is a reportable audit risk (unclaimed name, unexpected source, or typosquat).
@@ -143,6 +151,9 @@ type Stats struct {
 	// InstalledPackages is the number of installed packages inspected when
 	// --installed is set.
 	InstalledPackages int `json:"installed_packages,omitempty"`
+	// ScannedFiles is the number of files examined by the filesystem malware
+	// scanner when that check runs.
+	ScannedFiles int `json:"scanned_files,omitempty"`
 	// Packages counts dependency declarations across all manifests.
 	Packages int `json:"packages"`
 	// ResolvedPackages counts lockfile resolutions with a URL, which are the
@@ -207,6 +218,11 @@ type Options struct {
 	NoConfig bool
 	// NoInstallHook disables the offline install-hook audit.
 	NoInstallHook bool
+	// Filesystem enables the offline local filesystem malware / injection
+	// scanner (opt-in on the main scan; always on for `filescan`).
+	Filesystem bool
+	// CustomHashes are extra SHA-256 IOCs for the filesystem scanner.
+	CustomHashes map[string]struct{}
 	// Installed also scans node_modules and virtualenvs, and compares
 	// installed npm packages to the nearest lockfile.
 	Installed bool
@@ -371,6 +387,7 @@ func Run(ctx context.Context, root string, opts Options) (*Result, error) {
 	locked, locks := auditLockfiles(root, opts, res)
 	auditConfig(root, opts, res)
 	auditInstallHooks(root, opts, locks, res)
+	auditFilesystem(root, opts, res)
 
 	if typos, err := auditTyposquats(opts, occs); err != nil {
 		return nil, err
@@ -482,6 +499,7 @@ func enabledChecks(opts Options) []string {
 		{ReasonShadowRegistry, opts.NoSources},
 		{ReasonConfig, opts.NoConfig},
 		{ReasonInstallHook, opts.NoInstallHook},
+		{ReasonFilesystem, !opts.Filesystem},
 	} {
 		if !c.off {
 			out = append(out, c.reason)

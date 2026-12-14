@@ -514,7 +514,7 @@ func TestMaliciousFindingSARIF(t *testing.T) {
 	for _, r := range run.Tool.Driver.Rules {
 		rules = append(rules, r.ID)
 	}
-	if fmt.Sprint(rules) != "[OA001 OA002 OA003 OA004 OA005 OA006]" {
+	if fmt.Sprint(rules) != "[OA001 OA002 OA003 OA004 OA005 OA006 OA007 OA008]" {
 		t.Fatalf("rules = %v", rules)
 	}
 	r := run.Results[0]
@@ -614,7 +614,7 @@ func TestInstallHookFindingText(t *testing.T) {
 }
 
 func TestFooterMixedConfig(t *testing.T) {
-	if got := report.FooterText(1, 0, 0, 0, 1, 0); !strings.Contains(got, "Unclaimed names, typosquats") {
+	if got := report.FooterText(1, 0, 0, 0, 1, 0, 0, 0); !strings.Contains(got, "Unclaimed names, typosquats") {
 		t.Fatalf("mixed footer = %q", got)
 	}
 }

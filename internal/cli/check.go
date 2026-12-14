@@ -163,7 +163,7 @@ func parseCheck(args []string, stderr io.Writer) (cfg config, showVersion bool, 
 	cfg.strict = *strict
 	cfg.quiet = *quiet || *quietLong
 	cfg.verbose = *verbose || *verboseLong
-	cfg.noMarketing = *noMarketing || envTruthy("OMNI_AUDIT_NO_MARKETING")
+	cfg.noMarketing = *noMarketing || noMarketingEnv()
 	cfg.forceMarket = *forceMarket
 	cfg.noTyposquat = *noTyposquat
 	cfg.maxDistance = *maxDistance
