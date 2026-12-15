@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.15.2] — 2026-12-15
+
 ### Changed
 
 - The malicious-package database is the OpenSSF malicious-packages snapshot of 2026-12-15 (`github.com/omni-line/mal-check` v0.2.2): 243,155 records, up from 243,034 in the 2026-12-11 snapshot. New records include MAL-2026-21797 (PyPI `anthropic-utils` 0.28.1 and 0.28.2) and MAL-2026-21798 (PyPI `claude-utils` 1.0.0, 1.0.2, and 1.0.3)
