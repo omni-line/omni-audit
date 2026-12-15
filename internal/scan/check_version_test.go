@@ -79,6 +79,29 @@ func TestCheckPinnedVersion(t *testing.T) {
 	}
 }
 
+// With no database passed, check reads the embedded snapshot. These two
+// advisories arrived with the OpenSSF snapshot of 2026-12-15 (mal-check
+// v0.2.2).
+func TestCheckDefaultSnapshotPinnedVersions(t *testing.T) {
+	for _, tc := range []struct{ arg, pkg, version, id string }{
+		{"anthropic-utils==0.28.1", "anthropic-utils", "0.28.1", "MAL-2026-21797"},
+		{"claude-utils==1.0.3", "claude-utils", "1.0.3", "MAL-2026-21798"},
+	} {
+		res, _ := checkNames(t, ecosystem.PyPI, nil, tc.arg)
+		if len(res.Findings) != 1 {
+			t.Fatalf("%s: findings = %+v", tc.arg, res.Findings)
+		}
+		f := res.Findings[0]
+		if f.Reason != scan.ReasonMalicious || f.Severity != scan.SeverityCritical ||
+			f.Package != tc.pkg || f.Version != tc.version || !reflect.DeepEqual(f.IDs, []string{tc.id}) {
+			t.Fatalf("%s: finding = %+v", tc.arg, f)
+		}
+		if got := scan.Decide(res, ""); got != scan.DecisionBlock {
+			t.Fatalf("%s: decision = %s", tc.arg, got)
+		}
+	}
+}
+
 func TestCheckRejectsVersionRanges(t *testing.T) {
 	for _, arg := range []string{"hijacked@^2.0.0", "hijacked@", "hijacked@>=2", "@scope/x@~1.2"} {
 		_, err := scan.Check(context.Background(), ecosystem.NPM(&countingChecker{status: registry.Exists}), []string{arg},
