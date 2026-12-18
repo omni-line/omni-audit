@@ -19,9 +19,6 @@ jobs:
         go-version: ["1.20.x", "1.22.x"]
         os: [ubuntu-latest]
         include:
-          # Go 1.22 binaries lack LC_UUID and are rejected by current macOS dyld.
-          - go-version: stable
-            os: macos-latest
           - go-version: "1.22.x"
             os: windows-latest
     steps:
@@ -98,14 +95,48 @@ jobs:
       - name: govulncheck
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.8.0 ./...
 
+  # macOS is covered by cross-compilation on Linux instead of macos-latest
+  # runners: GitHub-hosted macOS arm64 runners often lack capacity, so the
+  # job sits in the queue and is cancelled after 15 minutes ("The job was
+  # not acquired by Runner of type hosted even after multiple attempts").
+  # The code has no darwin-specific files; the unix build files apply to
+  # darwin, and this job compiles and vets them for arm64 and amd64.
+  darwin-cross:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          # Latest stable Go, the same toolchain release binaries are built with.
+          go-version: stable
+
+      - name: Cross-compile and vet for macOS
+        run: |
+          set -euo pipefail
+          for arch in arm64 amd64; do
+            echo "darwin/$arch"
+            CGO_ENABLED=0 GOOS=darwin GOARCH="$arch" go vet ./...
+            CGO_ENABLED=0 GOOS=darwin GOARCH="$arch" go build ./...
+            CGO_ENABLED=0 GOOS=darwin GOARCH="$arch" go build -trimpath -o "bin/omni-audit-darwin-$arch" ./cmd/omni-audit
+            # Compile the test binaries too, so darwin test code type-checks.
+            for pkg in $(go list ./...); do
+              CGO_ENABLED=0 GOOS=darwin GOARCH="$arch" go test -c -o /dev/null "$pkg"
+            done
+            file "bin/omni-audit-darwin-$arch"
+          done
+
   action:
     # Runs the composite action from this checkout against a fixture with
-    # known findings, on every runner OS it supports.
+    # known findings, on Linux and Windows. macOS is not exercised here; see
+    # the darwin-cross job for macOS build coverage.
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest]
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
