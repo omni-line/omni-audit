@@ -1,11 +1,12 @@
 version: 2
 updates:
   # github.com/omni-line/mal-check carries the malicious-package database;
-  # each of its releases is a data refresh for omni-audit.
+  # each of its releases is a data refresh for omni-audit. Patch bumps are
+  # merged by dependabot-automerge.yml and released by release-data.yml.
   - package-ecosystem: gomod
     directory: /
     schedule:
-      interval: weekly
+      interval: daily
     commit-message:
       prefix: deps
 

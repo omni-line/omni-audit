@@ -1,0 +1,38 @@
+name: dependabot-automerge
+
+# Patch releases of github.com/omni-line/mal-check are data refreshes that a
+# maintainer already merged there. Approve and auto-merge those bumps once the
+# required checks pass. Every other Dependabot PR still needs a person.
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  mal-check:
+    if: github.event.pull_request.user.login == 'dependabot[bot]' && github.actor == 'dependabot[bot]' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Read Dependabot metadata
+        id: meta
+        uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
+
+      - name: Approve and enable auto-merge
+        if: steps.meta.outputs.dependency-names == 'github.com/omni-line/mal-check' && steps.meta.outputs.update-type == 'version-update:semver-patch'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          files=$(gh pr diff "$PR_URL" --name-only | sort | paste -sd ' ' -)
+          if [ "$files" != "go.mod go.sum" ]; then
+            echo "::warning::unexpected files in the bump, leaving it for review: $files"
+            exit 0
+          fi
+          gh pr review "$PR_URL" --approve --body "Data refresh of mal-check; merges when the required checks pass."
+          gh pr merge "$PR_URL" --auto --merge --match-head-commit "$HEAD_SHA"

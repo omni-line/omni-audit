@@ -21,16 +21,16 @@ Omni Audit is maintained by the Omni Line team.
 
 Scans are offline, so the data is only as fresh as the last release:
 
-- **Malicious packages** come from `github.com/omni-line/mal-check`. mal-check rebuilds its snapshot weekly and releases a patch version when the PR merges. Dependabot (`gomod`, weekly) then opens the bump here.
+- **Malicious packages** come from `github.com/omni-line/mal-check`. mal-check rebuilds its snapshot weekly and releases a patch version when the PR merges. Dependabot (`gomod`, daily) then opens the bump here, `dependabot-automerge.yml` approves it and merges it when the required checks pass, and `release-data.yml` (daily) publishes a patch release. These releases have no `CHANGELOG.md` entry. If anything else that ships changed since the last tag, or the bump is not a patch, a maintainer merges or releases by hand.
 - **Popular-package corpus** (`internal/corpus`): `.github/workflows/update-corpus.yml` runs `make corpus` on the 1st of each month and opens a PR when a list changed. It refuses a run where an ecosystem fell back to its seed list or lost more than 10% of its names.
 
-PRs opened with `GITHUB_TOKEN` don't trigger CI: close and reopen them before merging. Cut a release after merging either one; users only get the data from a release.
+Corpus PRs are opened with `GITHUB_TOKEN`, and those don't trigger CI: close and reopen them before merging. Cut a release after merging a corpus refresh; users only get the data from a release.
 
 ## Review expectations
 
 - Aim to respond to PRs within **5 business days**
-- At least one maintainer approval is required before merge to `main`
-- Release tags (`vX.Y.Z`) may only be created by maintainers
+- At least one maintainer approval is required before merge to `main`, except mal-check patch bumps (see Data refresh)
+- Release tags (`vX.Y.Z`) may only be created by maintainers, or by `release-data.yml` for data-only patches
 
 ## Becoming a maintainer
 
