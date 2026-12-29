@@ -28,14 +28,18 @@ if [ "$(git for-each-ref --format='%(taggeremail)' "refs/tags/$last")" = "$bot" 
     fi
     published=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
       -q ".[] | select(.tag_name == \"$last\" and .draft == false) | .tag_name")
-    [ -z "$published" ] || fail "$last is published but release.yml did not finish; check its attestations by hand"
     count=$(grep -c . <<<"$runs" || true)
-    [ "$count" -lt "$max_runs" ] || fail "release.yml failed $count times on $last; release it by hand"
-    echo "::warning::$last has a tag but no release; starting release.yml again"
-    note "$last has a tag but no release after $count runs; starting release.yml again."
-    out "action=dispatch"
-    out "tag=$last"
-    exit 0
+    if [ -z "$published" ]; then
+      [ "$count" -lt "$max_runs" ] || fail "release.yml failed $count times on $last; release it by hand"
+      echo "::warning::$last has a tag but no release; starting release.yml again"
+      note "$last has a tag but no release after $count runs; starting release.yml again."
+      out "action=dispatch"
+      out "tag=$last"
+      exit 0
+    fi
+    # GitHub deletes old runs (after 90 days at most), so a published release
+    # with no runs left is an old one, not a broken one.
+    [ "$count" -eq 0 ] || fail "$last is published but release.yml did not finish; check its attestations by hand"
   fi
 fi
 
