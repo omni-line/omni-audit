@@ -7,6 +7,13 @@ updates:
     directory: /
     schedule:
       interval: daily
+    # Dependabot waits 3 days before proposing a new version. Keep that for
+    # everything but mal-check: its data was reviewed there, the bump is
+    # checked to be data-only, and malware advisories should not wait.
+    cooldown:
+      default-days: 3
+      exclude:
+        - github.com/omni-line/mal-check
     commit-message:
       prefix: deps
 
