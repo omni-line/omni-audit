@@ -1,7 +1,7 @@
 name: dependabot-automerge
 
-# Patch releases of github.com/omni-line/mal-check are data refreshes that a
-# maintainer already merged there. Approve and auto-merge those bumps once the
+# Data-only patch releases of github.com/omni-line/mal-check were already
+# approved by a maintainer there. Approve and auto-merge those bumps once the
 # required checks pass. Every other Dependabot PR still needs a person.
 on:
   pull_request:
@@ -12,27 +12,75 @@ permissions:
 
 jobs:
   mal-check:
-    if: github.event.pull_request.user.login == 'dependabot[bot]' && github.actor == 'dependabot[bot]' && github.event.pull_request.head.repo.full_name == github.repository
+    if: >-
+      github.event.pull_request.user.login == 'dependabot[bot]' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      startsWith(github.head_ref, 'dependabot/go_modules/github.com/omni-line/mal-check-')
     runs-on: ubuntu-latest
     permissions:
       contents: write
       pull-requests: write
+    env:
+      PR_URL: ${{ github.event.pull_request.html_url }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
     steps:
-      - name: Read Dependabot metadata
-        id: meta
-        uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
-
-      - name: Approve and enable auto-merge
-        if: steps.meta.outputs.dependency-names == 'github.com/omni-line/mal-check' && steps.meta.outputs.update-type == 'version-update:semver-patch'
+      # A new push has not been checked yet, whoever made it.
+      - name: Cancel auto-merge from an earlier commit
+        if: github.event.action == 'synchronize'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          PR_URL: ${{ github.event.pull_request.html_url }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
-          files=$(gh pr diff "$PR_URL" --name-only | sort | paste -sd ' ' -)
+          if [ "$(gh pr view "$PR_URL" --json autoMergeRequest -q '.autoMergeRequest != null')" = true ]; then
+            gh pr merge "$PR_URL" --disable-auto
+          fi
+
+      - name: Read Dependabot metadata
+        id: meta
+        if: github.actor == 'dependabot[bot]'
+        uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
+
+      # The base commit: the check must not come from the PR it is checking.
+      - name: Checkout base
+        if: steps.meta.outputs.dependency-names == 'github.com/omni-line/mal-check'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Go
+        if: steps.meta.outputs.dependency-names == 'github.com/omni-line/mal-check'
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+          cache: false
+
+      - name: Check the bump
+        id: check
+        if: steps.meta.outputs.dependency-names == 'github.com/omni-line/mal-check'
+        run: |
+          git fetch --quiet origin "$HEAD_SHA"
+          base=$(git merge-base HEAD "$HEAD_SHA")
+          files=$(git diff --name-only "$base" "$HEAD_SHA" | paste -sd ' ' -)
           if [ "$files" != "go.mod go.sum" ]; then
-            echo "::warning::unexpected files in the bump, leaving it for review: $files"
+            echo "::warning::left for review: unexpected files in the bump: $files"
             exit 0
           fi
-          gh pr review "$PR_URL" --approve --body "Data refresh of mal-check; merges when the required checks pass."
+          rc=0
+          reason=$(.github/scripts/check-mal-check-bump.sh "$base" "$HEAD_SHA") || rc=$?
+          case $rc in
+            0) echo "ok=true" >> "$GITHUB_OUTPUT"; echo "$reason" ;;
+            1) echo "::warning::left for review: $reason" ;;
+            *) echo "::error::could not check the bump"; exit "$rc" ;;
+          esac
+
+      - name: Approve and enable auto-merge
+        if: steps.check.outputs.ok == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/reviews" --silent \
+            -f event=APPROVE -f commit_id="$HEAD_SHA" \
+            -f body="Data-only patch of mal-check; merges when the required checks pass."
           gh pr merge "$PR_URL" --auto --merge --match-head-commit "$HEAD_SHA"

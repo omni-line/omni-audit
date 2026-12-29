@@ -1,9 +1,10 @@
 name: release-data
 
 # Users only get a new malicious-package database from a release, so publish a
-# patch release when the mal-check version is all that changed since the last
-# tag. If anything else that ships changed, stop with a warning and leave the
-# release to a maintainer.
+# patch release when a data-only mal-check bump is all that changed since the
+# last tag. Anything else is left to a maintainer: the run warns, and fails
+# once the data has waited a week. A tag whose release did not go out is
+# released again on the next run.
 #
 # Runs on a schedule because merges made with GITHUB_TOKEN (see
 # dependabot-automerge.yml) do not start push workflows.
@@ -20,83 +21,88 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  release:
+  plan:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
-      contents: write
-      actions: write
+      contents: read
+      actions: read
+    outputs:
+      action: ${{ steps.plan.outputs.action }}
+      tag: ${{ steps.plan.outputs.tag }}
+      mal_check: ${{ steps.plan.outputs.mal_check }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-
-      - name: Find the next patch version
-        id: next
-        run: |
-          mod=github.com/omni-line/mal-check
-          last=$(git tag --list 'v*' --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -n1 || true)
-          if [ -z "$last" ]; then
-            echo "::error::no vX.Y.Z tag to count from"
-            exit 1
-          fi
-          version() { git show "$1:go.mod" | grep -oE "$mod v[^ ]+" | cut -d' ' -f2; }
-          old=$(version "$last")
-          new=$(version HEAD)
-          if [ "$old" = "$new" ]; then
-            echo "mal-check is still $new since $last; nothing to release"
-            exit 0
-          fi
-          if [ "${old%.*}" != "${new%.*}" ]; then
-            echo "::warning::mal-check $old to $new is not a patch bump; release by hand"
-            exit 0
-          fi
-          # Workflows and Markdown don't ship in the binary; everything else does.
-          other=$(git diff --name-only "$last" HEAD -- . \
-            ':(exclude)go.mod' ':(exclude)go.sum' \
-            ':(exclude).github/' ':(exclude,glob)**/*.md')
-          for f in go.mod go.sum; do
-            if ! cmp -s <(git show "$last:$f" | grep -v "$mod ") <(git show "HEAD:$f" | grep -v "$mod "); then
-              other="$other $f"
-            fi
-          done
-          if [ -n "$other" ]; then
-            echo "::warning::changes besides mal-check since $last; release by hand:" $other
-            exit 0
-          fi
-          IFS=. read -r major minor patch <<<"${last#v}"
-          {
-            echo "tag=v${major}.${minor}.$((patch + 1))"
-            echo "mal_check=$new"
-          } >> "$GITHUB_OUTPUT"
+          persist-credentials: false
 
       - name: Set up Go
-        if: steps.next.outputs.tag != ''
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+          cache: false
+
+      - name: Plan the release
+        id: plan
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: .github/scripts/plan-data-release.sh
+
+  test:
+    needs: plan
+    if: needs.plan.outputs.action == 'tag'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: stable
 
       - name: Test
-        if: steps.next.outputs.tag != ''
         run: |
           go mod verify
           go test -count=1 ./...
+
+  # The only job that can write. It runs no code from the repository.
+  release:
+    needs: [plan, test]
+    if: >-
+      !cancelled() && needs.plan.result == 'success' &&
+      ((needs.plan.outputs.action == 'tag' && needs.test.result == 'success') ||
+      needs.plan.outputs.action == 'dispatch')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: write
+    env:
+      TAG: ${{ needs.plan.outputs.tag }}
+    steps:
+      - name: Checkout
+        if: needs.plan.outputs.action == 'tag'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Tag
+        if: needs.plan.outputs.action == 'tag'
+        env:
+          MAL_CHECK: ${{ needs.plan.outputs.mal_check }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "$TAG" -m "$TAG: malicious-package database from mal-check $MAL_CHECK"
+          git push origin "refs/tags/$TAG"
 
       # A tag pushed with GITHUB_TOKEN does not start release.yml, so dispatch
       # it. Dispatching on the tag, not calling it from here, keeps the signing
       # identity at release.yml@refs/tags/v*, which SECURITY.md tells users to
       # verify.
-      - name: Tag and start the release
-        if: steps.next.outputs.tag != ''
+      - name: Start the release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ steps.next.outputs.tag }}
-          MAL_CHECK: ${{ steps.next.outputs.mal_check }}
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git tag -a "$TAG" -m "$TAG: malicious-package database from mal-check $MAL_CHECK"
-          git push origin "$TAG"
-          gh workflow run release.yml --ref "$TAG"
-          echo "Tagged $TAG with mal-check $MAL_CHECK" >> "$GITHUB_STEP_SUMMARY"
+        run: gh workflow run release.yml --repo "$GITHUB_REPOSITORY" --ref "$TAG"
