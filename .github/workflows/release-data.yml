@@ -1,0 +1,108 @@
+name: release-data
+
+# Users only get a new malicious-package database from a release, so publish a
+# patch release when a data-only mal-check bump is all that changed since the
+# last tag. Anything else is left to a maintainer: the run warns, and fails
+# once the data has waited a week. A tag whose release did not go out is
+# released again on the next run.
+#
+# Runs on a schedule because merges made with GITHUB_TOKEN (see
+# dependabot-automerge.yml) do not start push workflows.
+on:
+  schedule:
+    - cron: "17 9 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-data
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      action: ${{ steps.plan.outputs.action }}
+      tag: ${{ steps.plan.outputs.tag }}
+      mal_check: ${{ steps.plan.outputs.mal_check }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+          cache: false
+
+      - name: Plan the release
+        id: plan
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: .github/scripts/plan-data-release.sh
+
+  test:
+    needs: plan
+    if: needs.plan.outputs.action == 'tag'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+
+      - name: Test
+        run: |
+          go mod verify
+          go test -count=1 ./...
+
+  # The only job that can write. It runs no code from the repository.
+  release:
+    needs: [plan, test]
+    if: >-
+      !cancelled() && needs.plan.result == 'success' &&
+      ((needs.plan.outputs.action == 'tag' && needs.test.result == 'success') ||
+      needs.plan.outputs.action == 'dispatch')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: write
+    env:
+      TAG: ${{ needs.plan.outputs.tag }}
+    steps:
+      - name: Checkout
+        if: needs.plan.outputs.action == 'tag'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Tag
+        if: needs.plan.outputs.action == 'tag'
+        env:
+          MAL_CHECK: ${{ needs.plan.outputs.mal_check }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "$TAG" -m "$TAG: malicious-package database from mal-check $MAL_CHECK"
+          git push origin "refs/tags/$TAG"
+
+      # A tag pushed with GITHUB_TOKEN does not start release.yml, so dispatch
+      # it. Dispatching on the tag, not calling it from here, keeps the signing
+      # identity at release.yml@refs/tags/v*, which SECURITY.md tells users to
+      # verify.
+      - name: Start the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh workflow run release.yml --repo "$GITHUB_REPOSITORY" --ref "$TAG"
